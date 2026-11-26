@@ -15,16 +15,18 @@ def test_missing_file_is_every_default(private_home: Path) -> None:
     assert settings.data_root == private_home / "evaluations" and home() == private_home
 
 
-def test_ten_settings_parse(tmp_path: Path) -> None:
+def test_eleven_settings_parse(tmp_path: Path) -> None:
     path = tmp_path / "settings.toml"
     path.write_text(
         'port = 9000\ndata_root = "~/evals"\nweb_url = "http://192.168.5.34:8787/code-analyzer"\n'
         '[local_model]\nendpoint = "http://10.0.0.2:11434/v1"\nname = "qwen"\nreview_name = "qwen-u"\n'
+        'api_key_env = "LITELLM_API_KEY"\n'
         '[public_model]\nendpoint = "https://api.b.ai/v1"\nname = "glm"\napi_key_env = "B_AI_API_KEY"\n'
         '[analyzers]\ncppcheck = "/opt/cppcheck"\nsplint = ""\n', encoding="utf-8")
     settings = load_settings(path)
     assert settings.port == 9000 and settings.data_root == Path("~/evals").expanduser()
     assert settings.review_model == "qwen-u" and settings.has_public_model
+    assert settings.local_api_key_env == "LITELLM_API_KEY"
     assert settings.analyzers == {"cppcheck": "/opt/cppcheck"}
     assert settings.web_url == "http://192.168.5.34:8787/code-analyzer/"
 

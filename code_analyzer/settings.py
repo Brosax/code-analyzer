@@ -1,8 +1,8 @@
-"""The ten settings, and where the program keeps its own state.
+"""The eleven settings, and where the program keeps its own state.
 
 ``~/.code-analyzer/settings.toml`` (or ``$CODE_ANALYZER_HOME/settings.toml``)
 is the whole operator-facing configuration.  An unknown key is an error rather
-than a silently ignored typo: with only ten keys, every one of them matters.
+than a silently ignored typo: with only eleven keys, every one of them matters.
 
     port = 8765
     data_root = "~/.code-analyzer/evaluations"
@@ -13,6 +13,7 @@ than a silently ignored typo: with only ten keys, every one of them matters.
     endpoint = "http://192.168.5.10:11434/v1"
     name = "qwen3.8:27b"
     review_name = ""            # optional second model on the same pinned host
+    api_key_env = ""            # optional: a private gateway's key (e.g. LiteLLM), by the variable's NAME
 
     [public_model]              # public/test code only; never client code
     endpoint = ""
@@ -55,6 +56,7 @@ class Settings:
     local_endpoint: str = DEFAULT_LOCAL_ENDPOINT
     local_model: str = DEFAULT_LOCAL_MODEL
     local_review_model: str = ""
+    local_api_key_env: str = ""
     public_endpoint: str = ""
     public_model: str = ""
     public_api_key_env: str = ""
@@ -76,7 +78,7 @@ _SCHEMA: dict[str, Any] = {
     "port": int,
     "data_root": str,
     "web_url": str,
-    "local_model": {"endpoint": str, "name": str, "review_name": str},
+    "local_model": {"endpoint": str, "name": str, "review_name": str, "api_key_env": str},
     "public_model": {"endpoint": str, "name": str, "api_key_env": str},
     "analyzers": {name: str for name in ANALYZERS},
 }
@@ -102,6 +104,7 @@ def load_settings(path: Path | None = None) -> Settings:
         local_endpoint=local.get("endpoint", DEFAULT_LOCAL_ENDPOINT).strip(),
         local_model=local.get("name", DEFAULT_LOCAL_MODEL).strip(),
         local_review_model=local.get("review_name", "").strip(),
+        local_api_key_env=local.get("api_key_env", "").strip(),
         public_endpoint=public.get("endpoint", "").strip(),
         public_model=public.get("name", "").strip(),
         public_api_key_env=public.get("api_key_env", "").strip(),

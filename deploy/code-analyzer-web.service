@@ -20,6 +20,9 @@ ExecStart=%h/workspace/code-analyzer/.venv/bin/code-analyzer web
 # a user unit's default PATH does not include it, and the system cppcheck 1.90 is refused.
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=PYTHONUNBUFFERED=1
+# A model gateway's key ([local_model] api_key_env names the variable) lives outside the repo,
+# readable by this user only:  umask 077; echo 'LITELLM_API_KEY=sk-...' > ~/.code-analyzer/model.env
+EnvironmentFile=-%h/.code-analyzer/model.env
 # SIGTERM ends it like Ctrl+C (exit 130); a job it was running is reconciled at the next start.
 SuccessExitStatus=130
 TimeoutStopSec=20

@@ -22,7 +22,7 @@ from .record import Recorder
 
 def local_endpoint(settings: Settings, *, review: bool = False, tool_mode: str = "native") -> Endpoint:
     return Endpoint(settings.local_endpoint, settings.review_model if review else settings.local_model,
-                    tool_mode=tool_mode)
+                    tool_mode=tool_mode, api_key_env=settings.local_api_key_env)
 
 
 def pin_local(settings: Settings) -> dict[str, Any] | None:

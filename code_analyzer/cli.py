@@ -447,7 +447,7 @@ def _probe(args: argparse.Namespace) -> int:
 
     settings = load_settings()
     endpoint = Endpoint(args.endpoint or settings.local_endpoint, args.model or settings.local_model,
-                        transport=args.transport)
+                        transport=args.transport, api_key_env=settings.local_api_key_env)
     items = tuple(item.strip().upper() for item in args.only.split(",")) if args.only else ITEMS
 
     def log(line: str) -> None:
