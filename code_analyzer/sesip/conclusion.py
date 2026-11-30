@@ -5,8 +5,9 @@ AI review's ledger records, the last tool run's manifest and the function
 index.  Nothing here asks a model or runs a tool, and nothing is hidden: every
 list entry lands in exactly one of
 
-    risks       listed entries at or above the profile's list threshold
-    dismissed   listed entries an analyst, or a grounded AI verdict, ruled out
+    risks       listed entries at or above the profile's list threshold -- including a top-level
+                entry that only the AI ruled out, which stays here marked "disputed"
+    dismissed   listed entries an analyst ruled out, or the AI did when below the top level
     improve     everything below the threshold, grouped by kind
 
 and every source file lands in exactly one state:
@@ -122,7 +123,7 @@ VERDICT_ZH = {"CONFIRMED": "AI 复核确认", "LIKELY": "AI 复核认为很可�
 BINARY_SUFFIXES = {".o", ".a", ".so", ".lib", ".dll", ".bin", ".hex", ".elf", ".axf", ".out", ".srec", ".s19",
                    ".obj", ".ko", ".img"}
 FAILURE_ZH = {"include": "缺头文件", "preprocessor": "预处理失败", "parse": "语法解析失败", "timeout": "超时"}
-_VERDICT_ORDER = {"CONFIRMED": 0, "LIKELY": 1, "": 2, "UNCERTAIN": 3}
+_VERDICT_ORDER = {"CONFIRMED": 0, "LIKELY": 1, "": 2, "UNCERTAIN": 3, "FALSE_POSITIVE": 4}
 _BUCKET_ORDER = {"high": 0, "medium": 1, "unrated": 2}
 MAX_WALK = 50_000
 
@@ -155,6 +156,17 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
             bucket = "unrated"
         if row.get("status") in ("false_positive", "not_exploitable"):
             dismissed.append(_item(row, members, sfr_titles, bucket, by="analyst"))
+        elif verdict == "FALSE_POSITIVE" and bucket == "high":
+            # Seen on the de-labelled Juliet run: a NULL dereference cppcheck reported at level error, the
+            # model answered FALSE_POSITIVE with a rationale that says the defect is proven.  A top-level
+            # tool finding does not leave the list on the model's word; a person settles it.
+            item = _item(row, members, sfr_titles, bucket)
+            item.update(disputed=True, reason=str((members[0] if members else {}).get("message") or "")[:900],
+                        reason_from="tool", fix=FAMILY_ZH.get(str(row.get("family") or ""), ("", ""))[1],
+                        fix_from="generic", ai_opinion=str(ai.get("summary_zh") or ai.get("rationale") or "")[:400],
+                        basis=f"{'、'.join(item['tools']) or '工具'} 报出；AI 复核认为不成立，等级为高，保留待人确认")
+            risks.append(item)
+            open_on[str(row["path"])] += 1
         elif verdict == "FALSE_POSITIVE":
             dismissed.append(_item(row, members, sfr_titles, bucket, by="ai"))
             if bucket != "low":
@@ -175,7 +187,8 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
     parts, other = _parts(workspace, reviews, functions, manifest, inventory, open_on, ai_ruled_out, ai_ran)
     states = Counter(part["state"] for part in parts)
     notes = _notes(workspace, store, manifest, reviews, ai_ran)
-    counts = {"high": sum(1 for r in risks if r["level"] == "high"),
+    counts = {"disputed": sum(1 for r in risks if r["disputed"]),
+              "high": sum(1 for r in risks if r["level"] == "high"),
               "medium": sum(1 for r in risks if r["level"] == "medium"),
               "unrated": sum(1 for r in risks if r["level"] == "unrated"),
               "dismissed_by_ai": sum(1 for d in dismissed if d["dismissed_by"] == "ai"),
@@ -252,7 +265,7 @@ def _item(row: dict[str, Any], members: list[dict[str, Any]], sfr_titles: dict[s
         "fix_from": "ai" if (ai.get("fix_zh") or first.get("fix_zh")) else "generic" if fix else "",
         "sfr": [sfr_titles.get(link["id"], link["id"]) for link in row.get("sfr") or []],
         "basis": basis, "verdict": verdict, "origin": "ai" if from_ai else "tool", "tools": tools,
-        "priority": int(row.get("priority") or 0), "dismissed_by": by,
+        "priority": int(row.get("priority") or 0), "dismissed_by": by, "disputed": False, "ai_opinion": "",
     }
 
 
@@ -484,6 +497,8 @@ def to_markdown(result: dict[str, Any], name: str, *, source: str = "", at: str 
                   f"- 原因（{'AI' if risk['reason_from'] == 'ai' else '工具'}）：{risk['reason']}"]
         if risk["sfr"]:
             lines.append(f"- SESIP：{'、'.join(risk['sfr'])}")
+        if risk["disputed"]:
+            lines.append(f"- AI 意见（认为不成立，待人确认）：{risk['ai_opinion']}")
         if risk["fix"]:
             lines.append(f"- 建议{'（AI）' if risk['fix_from'] == 'ai' else '（通用）'}：{risk['fix']}")
         lines += [f"- 依据：{risk['basis']}", ""]
@@ -493,7 +508,8 @@ def to_markdown(result: dict[str, Any], name: str, *, source: str = "", at: str 
                   for d in result["dismissed"]]
         lines.append("")
     lines += ["## 未发现风险", "",
-              "只有工具分析过、AI 把每个函数都看过、并且没有任何未决问题的文件，才算“已查”。", "",
+              "只有工具分析过、AI 把每个函数都看过、并且没有任何未决问题的文件，才算“已查”。",
+              "“已查”表示工具和 AI 都看过、没有发现问题，不等于证明没有缺陷：实测中 AI 通读会漏掉一部分缺陷。", "",
               "| 状态 | 文件 | 说明 |", "|---|---|---|"]
     for part in result["parts"]:
         if part["state"] == "risk":

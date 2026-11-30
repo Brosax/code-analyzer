@@ -91,16 +91,18 @@ def test_clear_means_tools_and_every_function_and_nothing_open(workspace: Worksp
     assert (risk["reason"], risk["fix"], risk["fix_from"]) == ("读取了数组末尾之后的一个元素。", "把下标改成 3，或把数组加大。", "ai")
 
 
-def test_an_entry_only_the_ai_ruled_out_is_shown_as_dismissed_and_its_file_is_not_clear(
+def test_a_top_level_entry_only_the_ai_ruled_out_stays_listed_as_disputed(
         workspace: Workspace, model_on: None) -> None:
     looks = sum(1 for t in lens_job.make_plan(lens_job.setup(workspace), depth="full").targets if t.tier == "T2")
     model, _ = client(reply(verdict("FALSE_POSITIVE", 6, BAD_LINE)), *[reply(EMPTY)] * looks)
     run(workspace, model, depth="full")
     result = build(workspace)
-    assert result["risks"] == [] and [d["dismissed_by"] for d in result["dismissed"]] == ["ai"]
-    assert "没有发现达到清单阈值的风险" in result["headline"]
-    a = part(result, "a.c")
-    assert a["state"] == "partial" and "只由 AI 判为不成立" in a["why"]
+    # PV-0001 is a top-level tool finding: the model saying no does not take it off the list
+    [risk] = result["risks"]
+    assert risk["disputed"] and risk["level"] == "high" and risk["reason_from"] == "tool"
+    assert "待人确认" in risk["basis"] and risk["ai_opinion"]
+    assert result["dismissed"] == [] and result["counts"]["disputed"] == 1
+    assert part(result, "a.c")["state"] == "risk"
 
 
 def test_a_look_that_did_not_finish_keeps_the_file_out_of_clear(workspace: Workspace, model_on: None) -> None:
@@ -255,7 +257,7 @@ class _Rows:
     # below the threshold: unread it would sit under 可以优化 and block nothing, so refuted it blocks nothing
     ({"level_basis": "unmapped", "level": "unmapped", "proposed_level": "information"}, "clear"),
     # at the threshold: only the AI said no, and a certificate cannot rest on that alone
-    ({"level_basis": "native-exact", "level": "error", "proposed_level": ""}, "partial"),
+    ({"level_basis": "native-exact", "level": "warning", "proposed_level": ""}, "partial"),
 ])
 def test_only_a_listed_level_entry_the_ai_ruled_out_keeps_a_file_from_clear(
         tmp_path: Path, row: dict[str, Any], state: str) -> None:

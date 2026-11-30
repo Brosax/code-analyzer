@@ -903,9 +903,11 @@ function drawConclusion() {
   const loc = (r) => h('span', null, h('code', null, `${r.path}:${r.line}`), r.function ? [' · ', h('code', null, `${r.function}()`)] : null);
   const risk = (r) => h('div', { class: 'concl-item' },
     h('div', null, h('span', { class: `pill lv-${r.level}` }, LEVEL_ZH[r.level] || r.level), h('b', null, r.title), ' ',
+      r.disputed ? h('span', { class: 'pill lv-unrated' }, 'AI 认为不成立 · 待人确认') : null,
       button('明细', () => openPv(r.pv_id), 'btn small ghost')),
     h('div', { class: 'concl-kv' }, kv('位置', loc(r)),
       kv(r.reason_from === 'ai' ? '原因（AI）' : '原因（工具）', r.reason),
+      r.disputed ? kv('AI 意见', r.ai_opinion) : [],
       kv('SESIP', r.sfr.join('、')), kv(r.fix_from === 'ai' ? '建议（AI）' : '建议', r.fix), kv('依据', r.basis)));
   const riskRows = c.risks.slice(0, show.risks).map(risk);
   const dismissed = c.dismissed.length ? h('div', { class: 'small muted' },
@@ -941,6 +943,7 @@ function drawConclusion() {
       more('risks', c.risks.length, 20), dismissed]),
     section('未发现风险', [
       h('p', { class: 'small muted' }, '只有工具分析过、AI 把每个函数都看过、并且没有任何未决问题的文件，才算“已查”。'),
+      h('p', { class: 'small muted' }, '“已查”表示工具和 AI 都看过、没有发现问题，不等于证明没有缺陷：实测中 AI 通读会漏掉一部分缺陷。'),
       listed.length || other.length ? [listed.slice(0, show.parts).map(partRow), more('parts', listed.length, 40), other]
         : h('p', { class: 'muted' }, '所有文件都有未处理的风险，见上面。')]),
     section('可以优化', [improve.length ? improve : h('p', { class: 'muted' }, '没有低于阈值的提示。'), more('improve', c.improve.length, 20)]),
