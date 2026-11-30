@@ -6,20 +6,21 @@ the CSP is `default-src 'self'`. Every URL the page uses is relative (`api/state
 the same page works at `/` and behind a reverse proxy under a path prefix.
 
 ## Security
-- Startup prints `http://127.0.0.1:<port>/login?token=<one-time token>` (and the same link under `web_url`
-  when that setting is set), and keeps the current link in `~/.code-analyzer/web-login.txt` (mode 0600).
-  `GET /login?token=` sets the `ca_session` cookie (HttpOnly, SameSite=Strict, no Path: the browser scopes
-  it to the page's own directory) and redirects to `./`. A token works once; redeeming it writes a fresh
-  one to the file for the next browser. Sessions are kept as sha256 in `~/.code-analyzer/web-sessions.json`
-  (0600) and survive a restart for 30 days.
-- Every request, `/` and static files included, needs the cookie. Without it: 403 -- for `GET /` an HTML
-  page saying where the link file is, otherwise JSON. `GET /health` answers `{"ok": true}` without a
-  cookie (the gateway homepage's status dot).
+- No sign-in (2026-11-30). The page is for the lab's internal network and anyone who can reach it may use
+  it: read every evaluation's source and findings, upload code, start jobs. Startup prints the page's
+  address(es). The one-time link and the session cookie are gone; an old `GET /login?token=…` just
+  redirects to `./`. `GET /health` answers `{"ok": true}` (the gateway homepage's status dot).
+- Source trees come in by upload only. `POST /api/evaluations/upload` unpacks the archive under
+  `~/.code-analyzer/sources/` (web/upload.py: absolute or `..` paths refuse the whole archive; links and
+  devices are skipped; real bytes, entries and free disk are capped), and `POST /api/evaluations` with a
+  `source` path is accepted only inside that store (403 otherwise), so no request can point an evaluation
+  at the rest of this machine's disk.
 - `Host` must be `127.0.0.1:<port>`, `localhost:<port>`, or the host of the `web_url` setting; anything
   else: 403.
 
-- Every POST needs a same-origin `Origin` header and `Content-Type: application/json`. The one exception is
-  `POST /api/e/<id>/documents`, which takes `application/octet-stream` with an `X-Filename` header.
+- Every POST needs a same-origin `Origin` header and `Content-Type: application/json`. The exceptions are
+  `POST /api/evaluations/upload` and `POST /api/e/<id>/documents`, which take `application/octet-stream`
+  with a percent-encoded `X-Filename` header.
 - Untrusted text (paths, messages, source) must be inserted into the page with `textContent`, never `innerHTML`.
 
 ## Behind the bench gateway
@@ -30,10 +31,9 @@ The office network lets only 22 and 8787 through to the bench. The Caddy gateway
 `web_url = "http://192.168.5.34:8787/code-analyzer/"`. The server runs as the systemd user service
 `code-analyzer-web` (`deploy/code-analyzer-web.service`).
 
-The page shares its origin (`192.168.5.34:8787`) with everything else on the gateway. Its cookie is
-scoped to `/code-analyzer`, but the same-origin policy does not separate paths: a script injected into
-another page on that gateway could read this one. Client source should be evaluated here only while that
-is acceptable.
+The page shares its origin (`192.168.5.34:8787`) with everything else on the gateway, and with no sign-in
+anyone on the office network can open it. Client source should be evaluated here only while that is
+acceptable.
 
 ## Errors
 A non-2xx response carries `{"error": "<human sentence>"}`.
@@ -42,11 +42,18 @@ A non-2xx response carries `{"error": "<human sentence>"}`.
 
 ### Global
 - `GET /api/state` → `{"evaluations": [EvalSummary], "settings": {"local_model": "http://…", "model_name": "qwen3.8:27b",
-  "data_root": "…"}, "builtin_profiles": ["rt700-tp-v1.1", "generic-sesip"], "agent": false}`
+  "data_root": "…", "max_upload": <bytes>}, "builtin_profiles": ["rt700-tp-v1.1", "generic-sesip"], "agent": false}`
   - EvalSummary = `{"id", "name", "source", "confidentiality": "client"|"public", "created_at", "profile": {"name",
     "status"}, "counts": Triage|null, "running_job": JobSummary|null}`
-- `POST /api/evaluations` body `{"source": "/abs/path", "confidentiality": "client"|"public", "profile": "generic-sesip"}`
-  → `201 {"id": …}`
+- `POST /api/evaluations/upload?confidentiality=client|public&profile=generic-sesip[&buildctx_from=<id>]`, body = the
+  archive (.zip, .tar, .tar.gz/.tgz, .tar.bz2, .tar.xz; at most 4 GiB, 16 GiB unpacked), `Content-Type:
+  application/octet-stream`, `X-Filename: <percent-encoded name>` → `201 {"id", "files", "bytes", "skipped":
+  {"symlink"|"hardlink"|"special": n}}`. The page packs a picked folder into a tar itself (without `.git`).
+  A single top-level directory becomes the source root. The ledger records `source_uploaded` (archive name,
+  sha256, sizes, skipped entries) right after `evaluation_created`. The id is the archive name reduced to
+  `[A-Za-z0-9._-]` (`upload` when nothing is left) plus 8 hex digits.
+- `POST /api/evaluations` body `{"source": "<a tree under ~/.code-analyzer/sources>", "confidentiality", "profile"}`
+  → `201 {"id": …}`: another evaluation of an already uploaded tree; any other path is 403.
 
 ### One evaluation (`<id>` = evaluation id)
 - `GET /api/e/<id>` → `{"evaluation": EvalSummary, "profile": ProfileView, "jobs": [JobSummary],

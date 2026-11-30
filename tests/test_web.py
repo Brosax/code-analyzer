@@ -76,10 +76,7 @@ class Client:
         return result
 
     def login(self) -> Client:
-        token = self.app.login_url().split("token=")[1]
-        status, headers, _ = self.request("GET", f"/login?token={token}")
-        assert status == 303
-        self.cookie = headers["set-cookie"].split(";")[0]
+        """Sign-in was dropped (2026-11-30); kept so the flow tests read as before."""
         return self
 
     def get(self, path: str) -> Any:
@@ -93,76 +90,30 @@ class Client:
         return json.loads(payload)
 
 
-def test_everything_needs_the_one_time_login(server: App) -> None:
+def test_no_sign_in_but_the_host_is_still_checked(server: App) -> None:
     anonymous = Client(server)
     for path in ("/", "/static/app.js", "/api/state"):
         status, headers, _ = anonymous.request("GET", path)
-        assert status == 403
-    client = Client(server).login()
-    status, headers, _ = client.request("GET", "/api/state")
-    assert status == 200 and "default-src 'self'" in headers["content-security-policy"]
-    assert "HttpOnly" in Client(server).request("GET", "/login?token=x")[1].get("set-cookie", "HttpOnly")
-    # a link works once; the next browser takes the fresh one
-    used = server.login_url().split("token=")[1]
-    Client(server).login()
-    assert Client(server).request("GET", f"/login?token={used}")[0] == 403
-    assert Client(server).request("GET", "/login?token=%E2%9C%93")[0] == 403
-
-
-def test_a_browser_without_a_session_is_told_where_the_link_is(server: App, private_home: Path) -> None:
-    status, headers, page = Client(server).request("GET", "/")
-    assert status == 403 and headers["content-type"].startswith("text/html")
-    assert str(private_home / "web-login.txt") in page.decode()
-    assert "<script" not in page.decode()
-    # the gateway homepage probes /health for its status dot; it says nothing else
-    status, _, payload = Client(server).request("GET", "/health")
+        assert status == 200 and "default-src 'self'" in headers["content-security-policy"]
+        assert "set-cookie" not in headers
+    # an old bookmarked sign-in link lands on the page
+    status, headers, _ = anonymous.request("GET", "/login?token=whatever")
+    assert status == 303 and headers["location"] == "./"
+    status, _, payload = anonymous.request("GET", "/health")
     assert status == 200 and json.loads(payload) == {"ok": True}
     assert Client(server, host="evil.example:80").request("GET", "/health")[0] == 403
-
-
-def test_the_current_link_is_kept_private_and_rotates_on_use(server: App, private_home: Path) -> None:
-    link_file = server.publish_link()
-    assert link_file == private_home / "web-login.txt" and link_file.stat().st_mode & 0o777 == 0o600
-    first = link_file.read_text().split("token=")[1].strip()
-    status, headers, _ = Client(server).request("GET", f"/login?token={first}")
-    # relative redirect and no Path: behind /code-analyzer/ the cookie stays on that path
-    assert status == 303 and headers["location"] == "./"
-    assert "Path=" not in headers["set-cookie"] and "SameSite=Strict" in headers["set-cookie"]
-    second = link_file.read_text().split("token=")[1].strip()
-    assert second != first
-    assert Client(server).request("GET", f"/login?token={first}")[0] == 403
-    assert Client(server).request("GET", f"/login?token={second}")[0] == 303
-
-
-def test_sessions_survive_a_restart_and_expire(server: App, tmp_path: Path, private_home: Path) -> None:
-    client = Client(server).login()
-    stored = private_home / "web-sessions.json"
-    assert stored.stat().st_mode & 0o777 == 0o600
-    assert client.cookie.split("=", 1)[1] not in stored.read_text()  # only its sha256 is kept
-    restarted = App(Settings(data_root=tmp_path / "evaluations"))
-    httpd = _serve(restarted)
-    try:
-        again = Client(restarted)
-        again.cookie = client.cookie
-        assert again.request("GET", "/api/state")[0] == 200
-        stored.write_text(json.dumps({key: 1.0 for key in json.loads(stored.read_text())}))
-        assert App(Settings(data_root=tmp_path / "evaluations"))._sessions == {}
-    finally:
-        httpd.shutdown()
+    assert Client(server, host="evil.example:80").request("GET", "/api/state")[0] == 403
 
 
 def test_the_proxy_address_is_accepted_only_when_configured(server: App, proxied: App) -> None:
-    through = Client(proxied, host=PROXIED).login()
+    through = Client(proxied, host=PROXIED)
     assert through.request("GET", "/api/state")[0] == 200
     assert through.request("POST", "/api/evaluations", {"source": "/nonexistent"})[0] == 400  # past Host and Origin
     assert through.request("POST", "/api/evaluations", {"source": "/tmp"},
                            headers={"Origin": "http://evil.example"})[0] == 403
-    assert proxied.login_urls()[0].startswith(f"http://{PROXIED}/code-analyzer/login?token=")
-    direct = Client(proxied).login()
-    assert direct.request("GET", "/api/state")[0] == 200
-    elsewhere = Client(server, host=PROXIED)
-    elsewhere.cookie = Client(server).login().cookie
-    assert elsewhere.request("GET", "/api/state")[0] == 403
+    assert proxied.urls() == [f"http://{PROXIED}/code-analyzer/", f"http://127.0.0.1:{proxied.port}/"]
+    assert Client(proxied).request("GET", "/api/state")[0] == 200
+    assert Client(server, host=PROXIED).request("GET", "/api/state")[0] == 403
 
 
 def test_the_page_uses_relative_urls_so_it_works_under_a_path_prefix() -> None:
@@ -176,10 +127,8 @@ def test_the_page_uses_relative_urls_so_it_works_under_a_path_prefix() -> None:
 
 
 def test_host_origin_and_content_type_are_enforced(server: App) -> None:
-    client = Client(server).login()
-    rebinding = Client(server, host="evil.example:80")
-    rebinding.cookie = client.cookie
-    assert rebinding.request("GET", "/api/state")[0] == 403
+    client = Client(server)
+    assert Client(server, host="evil.example:80").request("GET", "/api/state")[0] == 403
     assert client.request("POST", "/api/evaluations", {"source": "/tmp"}, origin=False)[0] == 403
     assert client.request("POST", "/api/evaluations", {"source": "/tmp"},
                           headers={"Origin": "http://evil.example"})[0] == 403
@@ -189,7 +138,9 @@ def test_host_origin_and_content_type_are_enforced(server: App) -> None:
 
 
 def _evaluation(server: App, client: Client, tmp_path: Path, profile: str = "generic-sesip") -> tuple[str, Workspace]:
-    source = project(tmp_path)
+    store = server.sources / f"t-{len(list(server.sources.glob('t-*')))}"
+    store.mkdir(parents=True)
+    source = project(store)
     created = client.post("/api/evaluations", {"source": str(source), "confidentiality": "public",
                                                "profile": profile}, expect=201)
     workspace = Workspace(server.data_root / created["id"])

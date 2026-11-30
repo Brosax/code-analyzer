@@ -6,7 +6,7 @@
 #
 #   cp deploy/code-analyzer-web.service ~/.config/systemd/user/
 #   systemctl --user daemon-reload && systemctl --user enable --now code-analyzer-web
-#   cat ~/.code-analyzer/web-login.txt          # the current one-time sign-in link
+#   (no sign-in since 2026-11-30: anyone who can reach the page may use it)
 #   journalctl --user -u code-analyzer-web -f
 
 [Unit]

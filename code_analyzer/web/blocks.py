@@ -20,6 +20,13 @@ def block(record: dict[str, Any]) -> dict[str, Any] | None:
     if kind == "evaluation_created":
         confidentiality = "客户·仅本地 GPU" if record.get("confidentiality") == "client" else "公开代码"
         return {**base, "kind": "event", "title": "评估已创建", "detail": f"{record.get('source')} · {confidentiality}"}
+    if kind == "source_uploaded":
+        skipped = record.get("skipped") or {}
+        names = {"symlink": "符号链接", "hardlink": "硬链接", "special": "特殊文件"}
+        dropped = "，跳过 " + "、".join(f"{names.get(k, k)} {v}" for k, v in skipped.items()) if skipped else ""
+        return {**base, "kind": "event", "title": f"源码已上传：{record.get('archive')}",
+                "detail": (f"{record.get('files')} 个文件 · {_size(record.get('bytes'))}"
+                           f" · 压缩包 sha256 {str(record.get('sha256', ''))[:12]}{dropped}")}
     if kind == "profile_selected":
         status = {"builtin": "内置", "draft": "草稿", "confirmed": "已确认"}.get(record.get("status", ""), "")
         by = f"，确认人 {record['by']}" if record.get("by") else ""
@@ -145,3 +152,12 @@ def blocks(records: list[dict[str, Any]], after: int = 0) -> list[dict[str, Any]
             if item is not None:
                 out.append(item)
     return out
+
+
+def _size(value: object) -> str:
+    size = float(value) if isinstance(value, (int, float)) else 0.0
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    return ""

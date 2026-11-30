@@ -297,7 +297,24 @@ function renderPicker(picker) {
 }
 
 function newEvalForm() {
-  const source = h('input', { type: 'text', required: true, placeholder: '/home/…/source-tree', spellcheck: 'false', autocomplete: 'off' });
+  const archive = h('input', { type: 'file', accept: '.zip,.tar,.tgz,.tar.gz,.tbz2,.tar.bz2,.txz,.tar.xz', 'aria-label': '选择压缩包' });
+  const folder = h('input', { type: 'file', webkitdirectory: '', multiple: true, 'aria-label': '选择文件夹' });
+  const chosen = h('div', { class: 'small muted' }, '还没有选择源码');
+  const status = h('div', { class: 'small', role: 'status', 'aria-live': 'polite' });
+  const submit = h('button', { class: 'btn primary', type: 'submit' }, '上传并创建');
+  // One of the two pickers is the source; choosing in one clears the other.
+  archive.addEventListener('change', () => {
+    folder.value = '';
+    const f = archive.files[0];
+    chosen.textContent = f ? `压缩包 ${f.name} · ${fmtBytes(f.size)}` : '还没有选择源码';
+  });
+  folder.addEventListener('change', () => {
+    archive.value = '';
+    const packed = folderFiles(folder.files);
+    chosen.textContent = packed.files.length
+      ? `文件夹 ${packed.root} · ${packed.files.length} 个文件 · ${fmtBytes(packed.bytes)}${packed.dropped ? `（不含 .git 的 ${packed.dropped} 个文件）` : ''}`
+      : '还没有选择源码';
+  });
   const radio = (value, text) => h('label', { class: 'check' },
     h('input', { type: 'radio', name: 'confidentiality', value, checked: value === 'client' }), text);
   const profiles = S.app.builtin_profiles || [];
@@ -305,18 +322,142 @@ function newEvalForm() {
   const carry = selectEl([['', '默认（新的构建上下文）'], ...(S.app.evaluations || []).map((e) => [e.id, `沿用 ${e.name}（路径改到新源码树）`])], '', () => {});
   const form = h('form', { class: 'stack', on: { submit: async (ev) => {
     ev.preventDefault();
+    let body;
+    let name;
+    if (archive.files[0]) {
+      body = archive.files[0];
+      name = body.name;
+    } else if (folder.files.length) {
+      const packed = folderFiles(folder.files);
+      if (!packed.files.length) { toast('这个文件夹里没有可上传的文件。'); return; }
+      body = tarBlob(packed.files);
+      name = `${packed.root}.tar`;
+    } else {
+      toast('请先选择一个压缩包或一个文件夹。');
+      return;
+    }
+    const limit = (S.app.settings || {}).max_upload || 0;
+    if (limit && body.size > limit) { toast(`源码超过 ${fmtBytes(limit)} 上限，请去掉构建产物后再试。`); return; }
     const confidentiality = form.querySelector('input[name="confidentiality"]:checked').value;
-    const res = await act(() => post('api/evaluations', { source: source.value.trim(), confidentiality, profile: profile.value,
-      buildctx_from: carry.value || undefined }));
-    if (res) openEval(res.id);
+    const q = new URLSearchParams({ confidentiality, profile: profile.value });
+    if (carry.value) q.set('buildctx_from', carry.value);
+    submit.disabled = true;
+    try {
+      const res = await sendUpload(`api/evaluations/upload?${q}`, body, name, (text) => { status.textContent = text; });
+      toast(`已创建 ${res.id}：${res.files} 个文件`, 'info');
+      openEval(res.id);
+    } catch (e) {
+      status.textContent = '';
+      toast(e.message);
+    } finally {
+      submit.disabled = false;
+    }
   } } },
-  h('label', { class: 'field' }, '源码路径（绝对路径）', source),
+  h('div', { class: 'field' }, '源码：选一个压缩包（.zip / .tar.gz 等），或者直接选整个文件夹',
+    h('label', { class: 'field' }, '压缩包', archive),
+    h('label', { class: 'field' }, '或文件夹', folder),
+    chosen),
   h('div', { class: 'field', role: 'radiogroup', 'aria-label': '机密性' }, '机密性',
     h('div', { class: 'row center' }, radio('client', CONF.client), radio('public', CONF.public))),
   h('label', { class: 'field' }, '档案（内置，之后可在「档案」页更换或上传）', profile),
   h('label', { class: 'field' }, '构建上下文（复评时沿用上一版本的，省去重新补丁）', carry),
-  h('div', null, h('button', { class: 'btn primary', type: 'submit' }, '创建并打开')));
+  h('div', null, submit), status);
   return form;
+}
+
+function fmtBytes(n) {
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let v = Number(n) || 0;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
+  return i ? `${v.toFixed(1)} ${units[i]}` : `${v} B`;
+}
+
+/** The picked folder's files, minus anything inside a .git directory. */
+function folderFiles(list) {
+  const files = [];
+  let bytes = 0;
+  let dropped = 0;
+  let root = '';
+  for (const f of Array.from(list)) {
+    const path = f.webkitRelativePath || f.name;
+    if (!root) root = path.split('/')[0];
+    if (path.split('/').includes('.git')) { dropped += 1; continue; }
+    files.push({ path, file: f });
+    bytes += f.size;
+  }
+  return { files, bytes, dropped, root: root || 'folder' };
+}
+
+/** A POSIX tar (pax headers for long or non-ASCII paths) built from File parts, never copied into memory. */
+function tarBlob(entries) {
+  const enc = new TextEncoder();
+  const parts = [];
+  const now = Math.floor(Date.now() / 1000);
+  const header = (name, size, type) => {
+    const b = new Uint8Array(512);
+    const put = (text, off, len) => b.set(enc.encode(text).subarray(0, len), off);
+    const oct = (n, len) => n.toString(8).padStart(len - 1, '0');
+    put(name, 0, 100);
+    put(oct(type === '5' ? 0o755 : 0o644, 8), 100, 8);
+    put(oct(0, 8), 108, 8);
+    put(oct(0, 8), 116, 8);
+    put(oct(size, 12), 124, 12);
+    put(oct(now, 12), 136, 12);
+    put('        ', 148, 8);
+    put(type, 156, 1);
+    put('ustar', 257, 6);
+    put('00', 263, 2);
+    let sum = 0;
+    for (const x of b) sum += x;
+    put(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8);
+    return b;
+  };
+  const pad = (size) => (size % 512 ? new Uint8Array(512 - (size % 512)) : null);
+  const pax = (path) => {
+    // "<len> path=<value>\n", where <len> counts its own digits too.
+    const body = enc.encode(`path=${path}\n`).length;
+    let len = body + 2;
+    while (String(len).length + 1 + body !== len) len = String(len).length + 1 + body;
+    const record = enc.encode(`${len} path=${path}\n`);
+    parts.push(header('PaxHeader', record.length, 'x'), record);
+    const tail = pad(record.length);
+    if (tail) parts.push(tail);
+  };
+  for (const { path, file } of entries) {
+    const bytes = enc.encode(path);
+    const ascii = /^[\x20-\x7e]*$/.test(path);
+    if (bytes.length > 100 || !ascii) pax(path);
+    parts.push(header(ascii ? path.slice(0, 100) : 'file', file.size, '0'), file);
+    const tail = pad(file.size);
+    if (tail) parts.push(tail);
+  }
+  parts.push(new Uint8Array(1024));
+  return new Blob(parts, { type: 'application/octet-stream' });
+}
+
+/** POST a big body with upload progress (fetch has none); resolves with the JSON reply. */
+function sendUpload(path, body, filename, onStatus) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', path);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.setRequestHeader('X-Filename', encodeURIComponent(filename));
+    xhr.setRequestHeader('Accept', 'application/json');
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onStatus(`上传中 ${Math.floor((e.loaded / e.total) * 100)}%（${fmtBytes(e.loaded)} / ${fmtBytes(e.total)}）`);
+    };
+    xhr.upload.onload = () => onStatus('上传完成，服务器正在解包…');
+    xhr.onerror = () => reject(apiError(0, '上传中断：连接断开了，请确认服务仍在运行后重试。'));
+    xhr.onload = () => {
+      let data = null;
+      try { data = JSON.parse(xhr.responseText); } catch (e) { data = null; }
+      if (xhr.status >= 200 && xhr.status < 300 && data) resolve(data);
+      else reject(apiError(xhr.status, (data && data.error) || `上传失败（HTTP ${xhr.status}）`));
+    };
+    onStatus('开始上传…');
+    xhr.send(body);
+  });
 }
 
 // -- one evaluation -----------------------------------------------------------------------------

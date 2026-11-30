@@ -7,15 +7,16 @@ Security, in order of the checks every request meets:
 2. ``Host`` must be ``127.0.0.1:<port>``, ``localhost:<port>`` or the host of
    ``web_url`` -- a page on another origin that DNS-rebinds a name to this
    machine is refused.
-3. A session cookie is required for everything, the page included (only
-   ``/health`` answers without one).  The only way to get it is a one-time
-   link: printed at startup and kept in ``~/.code-analyzer/web-login.txt``
-   (mode 0600).  A link works once; using it puts a fresh one in the file.
-   The cookie is HttpOnly and SameSite=Strict, scoped to the page's own path;
-   sessions survive a restart (their sha256 is kept, 0600) for 30 days.
-4. A POST also needs a same-origin ``Origin`` and a JSON body (uploads: an
+3. No sign-in: the page is meant for the lab's internal network, and anyone who
+   can reach it may use it (decided 2026-11-30; the one-time link and session
+   cookie are gone, and an old ``/login`` link just lands on the page).
+4. A new evaluation's source tree is an uploaded archive, unpacked under
+   ``<home>/sources`` (upload.py); a create naming a directory is accepted only
+   inside that store, so no request can point an evaluation at the rest of this
+   machine's disk.
+5. A POST also needs a same-origin ``Origin`` and a JSON body (uploads: an
    octet-stream with ``X-Filename``), so another local page cannot drive it.
-5. Responses carry ``Content-Security-Policy: default-src 'self'``; the page
+6. Responses carry ``Content-Security-Policy: default-src 'self'``; the page
    has no inline script and inserts every piece of data with textContent.
 
 The model is reached only by the conversation and by review/extraction jobs, always through
@@ -25,13 +26,10 @@ from __future__ import annotations
 
 import errno
 import hashlib
-import html
-import http.cookies
 import io
 import json
-import os
 import re
-import secrets
+import shutil
 import threading
 import time
 import zipfile
@@ -63,14 +61,11 @@ from ..sesip.coverage import coverage
 from ..sesip.diff import compare
 from ..sesip.profile import BUILTINS
 from ..settings import Settings, home, load_settings
+from . import upload
 from .blocks import blocks
 
 BIND_HOST = "127.0.0.1"
 MAX_REVIEW_MINUTES = 240.0
-COOKIE = "ca_session"
-LINK_FILE = "web-login.txt"
-SESSIONS_FILE = "web-sessions.json"
-SESSION_SECONDS = 30 * 24 * 3600
 MAX_JSON = 1024 * 1024
 MAX_DOCUMENT = 64 * 1024 * 1024
 DOCX_LIMITS = {"unpacked": 200 * 1024 * 1024, "entries": 2000, "part": 50 * 1024 * 1024, "ratio": 100}
@@ -97,9 +92,8 @@ class App:
         self._conversations: dict[str, Conversation] = {}
         self._deltas: dict[str, list[dict[str, Any]]] = {}
         self.codec = _probed_codec(self.settings)
-        self._token = secrets.token_urlsafe(24)
         self._lock = threading.Lock()
-        self._sessions = self._load_sessions()
+        self.sources = upload.sources_root(home())
         # Reconcile once, at startup: a call left open now was left by a process
         # that died.  Never again while serving -- a call open then is this
         # server's own running job.
@@ -110,51 +104,10 @@ class App:
                 except (OSError, UserError, ValueError):
                     continue
 
-    # -- session --------------------------------------------------------------------
-    def login_url(self) -> str:
-        return f"http://{BIND_HOST}:{self.port}/login?token={self._token}"
-
-    def login_urls(self) -> list[str]:
-        """The current one-time link: through the proxy first when there is one, then direct."""
-        urls = [self.login_url()]
-        if self.settings.web_url:
-            urls.insert(0, f"{self.settings.web_url}login?token={self._token}")
-        return urls
-
-    def publish_link(self) -> Path:
-        """Keep the current link where only this user can read it, for the next browser to sign in."""
-        path = home() / LINK_FILE
-        _private_write(path, "".join(f"{url}\n" for url in self.login_urls()).encode())
-        return path
-
-    def redeem(self, token: str) -> str | None:
-        with self._lock:
-            if not secrets.compare_digest(token.encode(), self._token.encode()):
-                return None
-            self._token = secrets.token_urlsafe(24)  # one use; the next browser takes the fresh link
-            self.publish_link()
-            session = secrets.token_urlsafe(32)
-            self._sessions[_digest(session)] = time.time()
-            self._save_sessions()
-            return session
-
-    def authorised(self, session: str | None) -> bool:
-        if not session:
-            return False
-        created = self._sessions.get(_digest(session))
-        return created is not None and time.time() - created < SESSION_SECONDS
-
-    def _load_sessions(self) -> dict[str, float]:
-        try:
-            stored = json.loads((home() / SESSIONS_FILE).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
-        now = time.time()
-        return {key: float(value) for key, value in stored.items()
-                if isinstance(value, (int, float)) and now - value < SESSION_SECONDS} if isinstance(stored, dict) else {}
-
-    def _save_sessions(self) -> None:
-        _private_write(home() / SESSIONS_FILE, json_bytes(self._sessions))
+    def urls(self) -> list[str]:
+        """Where the page is: through the proxy first when there is one, then direct."""
+        direct = f"http://{BIND_HOST}:{self.port}/"
+        return [self.settings.web_url, direct] if self.settings.web_url else [direct]
 
     # -- evaluations ------------------------------------------------------------------
     def workspace(self, evaluation: str) -> Workspace:
@@ -194,17 +147,46 @@ class App:
             store.close()
 
     def create(self, body: dict[str, Any]) -> dict[str, Any]:
+        """A new evaluation of a tree already in the upload store (e.g. the same upload, another profile)."""
         source = Path(str(body.get("source") or "")).expanduser()
         if not source.is_absolute() or not source.is_dir():
             raise HttpError(400, "the source must be an absolute path to a directory")
-        confidentiality = body.get("confidentiality", "client")
+        if not source.resolve().is_relative_to(self.sources.resolve()):
+            raise HttpError(403, f"only an uploaded source tree (under {self.sources}) can be evaluated "
+                                 "from the page; upload the code as an archive or a folder")
+        return self._create(source, body, name="")
+
+    def create_from_upload(self, stream: Any, length: int, filename: str, options: dict[str, Any]) -> dict[str, Any]:
+        """Receive an archive, unpack it into the store, and create the evaluation over it."""
+        self._options(options)
+        archive, digest = upload.receive(stream, length, self.sources)
+        try:
+            unpacked = upload.unpack(archive, filename, self.sources, sha256=digest)
+        finally:
+            archive.unlink(missing_ok=True)
+        try:
+            created = self._create(unpacked.source, options, name=unpacked.name)
+        except BaseException:
+            shutil.rmtree(unpacked.root, ignore_errors=True)
+            raise
+        self.workspace(created["id"]).ledger.append("source_uploaded", **unpacked.record(filename))
+        return {**created, "files": unpacked.files, "bytes": unpacked.bytes, "skipped": unpacked.skipped}
+
+    def _options(self, body: dict[str, Any]) -> tuple[str, str]:
+        confidentiality = body.get("confidentiality") or "client"
         if confidentiality not in ("client", "public"):
             raise HttpError(400, "confidentiality must be client or public")
-        workspace = Workspace.create(self.data_root, source, confidentiality=confidentiality,
-                                     pin=pin_local(self.settings))
         profile = str(body.get("profile") or "rt700-tp-v1.1")
         if profile not in BUILTINS:
             raise HttpError(400, f"unknown built-in profile {profile}")
+        if body.get("buildctx_from"):
+            self.workspace(str(body["buildctx_from"]))
+        return confidentiality, profile
+
+    def _create(self, source: Path, body: dict[str, Any], *, name: str) -> dict[str, Any]:
+        confidentiality, profile = self._options(body)
+        workspace = Workspace.create(self.data_root, source, confidentiality=confidentiality,
+                                     name=name, pin=pin_local(self.settings))
         active.select_builtin(workspace, profile)
         if body.get("buildctx_from"):
             carry_buildctx(self.workspace(str(body["buildctx_from"])), workspace)
@@ -353,6 +335,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
     ]
     routes_post: list[tuple[re.Pattern[str], str]] = [
         (re.compile(r"/api/evaluations"), "create"),
+        (re.compile(r"/api/evaluations/upload"), "upload"),
         (re.compile(rf"/api/e/({_ID})/run_tools"), "run_tools"),
         (re.compile(rf"/api/e/({_ID})/jobs/(J\d+)/stop"), "stop"),
         (re.compile(rf"/api/e/({_ID})/pvs/(PV-\d+)/status"), "status"),
@@ -389,11 +372,6 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 allowed.add(urlsplit(app.settings.web_url).netloc)
             return host in allowed
 
-        def _session(self) -> str | None:
-            cookie = http.cookies.SimpleCookie(self.headers.get("Cookie", ""))
-            morsel = cookie.get(COOKIE)
-            return morsel.value if morsel else None
-
         def _send(self, status: int, body: bytes, content_type: str = "application/json",
                   headers: dict[str, str] | None = None) -> None:
             self.send_response(status)
@@ -416,28 +394,10 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
 
         def _guard(self) -> bool:
             if not self._host_ok():
+                self.close_connection = True
                 self._error(403, "wrong Host header")
                 return False
-            path = urlsplit(self.path).path
-            if path in ("/login", "/health"):
-                return True
-            if not app.authorised(self._session()):
-                if self.command == "GET" and path in ("/", "/index.html"):
-                    self._sign_in_page()
-                else:
-                    self._error(403, "open the one-time URL printed by code-analyzer to sign in")
-                return False
             return True
-
-        def _sign_in_page(self) -> None:
-            """A browser that arrives without a session learns where the link is, in words."""
-            where = html.escape(str(home() / LINK_FILE))
-            page = ("<!doctype html><meta charset=\"utf-8\"><title>code-analyzer · 登录</title>"
-                    "<h1>code-analyzer：需要登录链接</h1>"
-                    "<p>这个页面只能通过一次性登录链接进入。在运行 code-analyzer 的机器上查看：</p>"
-                    f"<pre>cat {where}</pre>"
-                    "<p>每个链接只能用一次；用过之后，文件里会换上新的链接。已登录的浏览器 30 天内不用再登录。</p>")
-            self._send(403, page.encode(), "text/html; charset=utf-8")
 
         def _body(self, limit: int = MAX_JSON) -> bytes:
             length = int(self.headers.get("Content-Length") or 0)
@@ -463,8 +423,8 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             split = urlsplit(self.path)
             path, query = split.path, {k: v[-1] for k, v in parse_qs(split.query).items()}
             try:
-                if path == "/login":
-                    return self._login(query.get("token", ""))
+                if path == "/login":  # a bookmarked sign-in link from before sign-in was dropped
+                    return self._send(303, b"", "text/plain", {"Location": "./"})
                 if path == "/health":
                     return self._json(200, {"ok": True})
                 if path in ("/", "/index.html"):
@@ -483,16 +443,6 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             except (BrokenPipeError, ConnectionResetError):
                 return
 
-        def _login(self, token: str) -> None:
-            session = app.redeem(token)
-            if session is None:
-                return self._error(403, "this sign-in link has already been used or is wrong; the current one is "
-                                        f"in {home() / LINK_FILE} on the machine running code-analyzer")
-            # Relative, and no Path attribute: behind a proxy at /code-analyzer/ the browser lands on
-            # /code-analyzer/ and scopes the cookie there, not to every service sharing the gateway.
-            self._send(303, b"", "text/plain", {
-                "Location": "./", "Set-Cookie": f"{COOKIE}={session}; HttpOnly; SameSite=Strict"})
-
         def _static(self, name: str, content_type: str) -> None:
             data = resources.files("code_analyzer.web").joinpath("static", name).read_bytes()
             self._send(200, data, content_type)
@@ -500,7 +450,8 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
         def get_state(self, *, query: dict[str, str]) -> None:
             self._json(200, {"evaluations": app.evaluations(), "builtin_profiles": list(BUILTINS), "agent": False,
                              "settings": {"local_model": app.settings.local_endpoint,
-                                          "model_name": app.settings.local_model, "data_root": str(app.data_root)}})
+                                          "model_name": app.settings.local_model, "data_root": str(app.data_root),
+                                          "max_upload": upload.MAX_UPLOAD}})
 
         def get_evaluation(self, evaluation: str, *, query: dict[str, str]) -> None:
             workspace = app.workspace(evaluation)
@@ -660,6 +611,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 return
             origin = self.headers.get("Origin", "")
             if not origin or urlsplit(origin).netloc != self.headers.get("Host", ""):
+                self.close_connection = True  # the body was not read
                 return self._error(403, "a change needs a same-origin request")
             path = urlsplit(self.path).path
             try:
@@ -679,6 +631,31 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
 
         def post_create(self) -> None:
             self._json(201, app.create(self._json_body()))
+
+        def post_upload(self) -> None:
+            """The body is the archive itself; the options ride in the query string."""
+            if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/octet-stream":
+                self.close_connection = True
+                raise HttpError(415, "upload the archive as application/octet-stream")
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            if length <= 0 or length > upload.MAX_UPLOAD:
+                self.close_connection = True
+                raise HttpError(413 if length > 0 else 411,
+                                f"send the archive with a Content-Length of at most {upload.MAX_UPLOAD // 1024 ** 3} GiB")
+            options = {k: v[-1] for k, v in parse_qs(urlsplit(self.path).query).items()}
+            filename = unquote(self.headers.get("X-Filename", "upload.zip"))[:300] or "upload.zip"
+            try:
+                created = app.create_from_upload(self.rfile, length, filename, options)
+            except (UserError, HttpError):
+                self.close_connection = True  # the rest of the body may still be in the socket
+                raise
+            except OSError as error:
+                self.close_connection = True
+                raise HttpError(400, f"the upload could not be stored or unpacked: {error}") from None
+            self._json(201, created)
 
         def post_run_tools(self, evaluation: str) -> None:
             body = self._json_body()
@@ -895,31 +872,12 @@ def serve(settings: Settings | None = None, *, port: int | None = None,
         raise
     server.daemon_threads = True
     app.port = server.server_address[1]
-    link_file = app.publish_link()
-    for url in app.login_urls():
+    for url in app.urls():
         announce(f"code-analyzer: open {url}")
-    announce(f"code-analyzer: each link works once; the current one is always in {link_file}")
     try:
         server.serve_forever()
     finally:
         server.server_close()
-
-
-def _digest(session: str) -> str:
-    return hashlib.sha256(session.encode()).hexdigest()
-
-
-def _private_write(path: Path, data: bytes) -> None:
-    """Atomic, and readable by this user only: a sign-in link or a session list is a key to the page."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(data)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.chmod(temporary, 0o600)
-    os.replace(temporary, path)
 
 
 def _public_view(workspace: Workspace, settings: Settings) -> dict[str, Any]:
