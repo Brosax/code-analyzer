@@ -115,6 +115,30 @@ def test_generic_and_keyword_families_never_merge_different_rules(tmp_path: Path
     assert len(cluster(security, root)) == 1
 
 
+def test_a_splint_rule_that_names_the_defect_joins_the_other_tools(tmp_path: Path) -> None:
+    # Seen on an uploaded snippet: flawfinder (CWE-120) and splint boundswrite on one strcpy, cppcheck
+    # memleak (CWE-401) and splint mustfreefresh on one return -- four risks on the page for two defects.
+    root = write_source(tmp_path / "src")
+    overflow = [row(5, "FF1001", tool="flawfinder", level="warning", cwe="CWE-120"),
+                row(5, "boundswrite", tool="splint", level="unmapped",
+                    message="Possible out-of-bounds store: strcpy(dst, tmp)")]
+    [merged] = cluster(overflow, root)
+    assert merged.tools == {"flawfinder", "splint"} and merged.family == "buffer"
+    leak = [row(6, "memleak", cwe="CWE-401", message="Memory leak: tmp"),
+            row(6, "mustfreefresh", tool="splint", level="unmapped",
+                message="Fresh storage tmp not released before return A memory leak has been detected.")]
+    assert len(cluster(leak, root)) == 1
+    # a rule the table does not name gives its family by keyword only, and that never merges: "memcpy" in a
+    # type-mismatch hint makes it "buffer", but it is not the overflow
+    hint = [row(4, "FF1004", tool="flawfinder", level="warning", cwe="CWE-120"),
+            row(4, "type", tool="splint", level="unmapped", message="Function memcpy expects arg 3 to be size_t gets int")]
+    assert len(cluster(hint, root)) == 2
+    # the table gives the family when the message has no keyword for it
+    [freed] = cluster([row(6, "usereleased", tool="splint", level="unmapped",
+                           message="Variable p used after being released")], root)
+    assert freed.family == "use-after-free" and freed.rule_id == ""
+
+
 def test_outside_functions_rows_cluster_within_three_lines(tmp_path: Path) -> None:
     root = write_source(tmp_path / "src", "\n".join(f"int g{i} = {i};" for i in range(20)) + "\n")
     clusters = cluster([row(2), row(4), row(12), row(13)], root)

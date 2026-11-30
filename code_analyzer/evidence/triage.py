@@ -7,16 +7,21 @@ within ``near`` lines of the previous one.
 Different rules -- or different tools -- merge only when the family is a
 *correlating* one: a named security category (buffer, null-dereference,
 uninitialized, resource-leak, format, randomness, ...) that the row reached
-through a CWE, or that a model declared.  Everything else is keyed by its rule
-as well.  Measured on a 50-cluster TF-M sample (2026-09-23, two independent
-judges): a function-wide 30-line window and keyword-derived families put
-"constParameter" with "variableScope" (both CWE-398) and four unrelated splint
-prototype warnings under "crypto-misuse" -- the message named a crypto
-function -- and only 84% of clusters were one defect.
+through a CWE, that a model declared, or that a splint flag names outright
+(``SPLINT_DEFECT_RULES``: splint reports no CWE, but "boundswrite" is an
+out-of-bounds store whatever the message says).  Everything else is keyed by
+its rule as well.  Measured on a 50-cluster TF-M sample (2026-09-23, two
+independent judges): a function-wide 30-line window and keyword-derived
+families put "constParameter" with "variableScope" (both CWE-398) and four
+unrelated splint prototype warnings under "crypto-misuse" -- the message named
+a crypto function -- and only 84% of clusters were one defect.  The splint
+table is a list of flags, never a keyword: a "type" hint that names memcpy is
+"buffer" by keyword and still stays apart.  Without it, an uploaded snippet
+showed flawfinder's strcpy and splint's boundswrite on one line as two risks.
 
 Functions come from the repository index's stdlib parser (llm/index.py);
-the family from ``audit.correlation_category``, the same vocabulary both
-engines already correlate under.  Only rows whose view class is ``finding``
+the family from the splint table, else ``audit.correlation_category``, the
+same vocabulary both engines already correlate under.  Only rows whose view class is ``finding``
 are clustered: noise, superseded attempts and system headers never become a
 list entry.
 """
@@ -45,9 +50,26 @@ CORRELATING_FAMILIES = frozenset({
 })
 
 
+# Splint flags whose name is the defect itself, and its family.  Splint reports no CWE; these flags anchor a
+# row as a CWE does.  Its other flags (type, modnomods, exportheader, ...) are hints and stay keyed by rule.
+SPLINT_DEFECT_RULES = {
+    "boundswrite": "buffer", "boundsread": "buffer", "likelyboundswrite": "buffer", "likelyboundsread": "buffer",
+    "mustfreefresh": "resource-leak", "mustfreeonly": "resource-leak", "nullderef": "null-dereference",
+    "usedef": "uninitialized", "usereleased": "use-after-free",
+}
+
+
+def _splint_family(row: dict[str, Any]) -> str:
+    return SPLINT_DEFECT_RULES.get(str(row.get("rule_id") or ""), "") if row.get("tool") == "splint" else ""
+
+
+def family_of(row: dict[str, Any]) -> str:
+    return _splint_family(row) or correlation_category(row)
+
+
 def clustering_rule(row: dict[str, Any], family: str) -> str:
     """The rule a row must share with its cluster, or "" when its family correlates across rules."""
-    anchored = bool(row.get("cwe")) or row.get("engine") == "llm"
+    anchored = bool(row.get("cwe")) or row.get("engine") == "llm" or _splint_family(row) == family != ""
     return "" if family in CORRELATING_FAMILIES and anchored else str(row.get("rule_id") or "")
 
 
@@ -125,7 +147,7 @@ def cluster(rows: Iterable[dict[str, Any]], root: Path, *, gap: int = CLUSTER_GA
     for row in rows:
         path = str(row["canonical_path"])
         line = line_number(row)
-        row["family"] = correlation_category(row)
+        row["family"] = family_of(row)
         # Never read outside the scanned tree: a system header is not evidence here.
         tree = row.get("view_class") != "out_of_tree"
         row["function"] = source.function_at(path, line) if tree else ""
