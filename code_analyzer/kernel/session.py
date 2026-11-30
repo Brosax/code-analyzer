@@ -82,9 +82,10 @@ class Conversation:
         token.cancel("interrupted by the evaluator")
         return True
 
-    def event(self, key: str, text: str) -> None:
-        """Something happened outside the conversation (a job finished)."""
-        self.workspace.ledger.append("event_said", text=text)
+    def event(self, key: str, text: str, **data: object) -> None:
+        """Something happened outside the conversation (a job finished).  ``text`` is what the model reads;
+        ``data`` (``job_event``) lets the page say the same in its own language."""
+        self.workspace.ledger.append("event_said", text=text, **data)
         now = time.monotonic()
         with self._lock:
             idle = not self._busy and self._queue.empty()

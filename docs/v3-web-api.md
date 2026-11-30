@@ -38,6 +38,23 @@ acceptable.
 ## Errors
 A non-2xx response carries `{"error": "<human sentence>"}`.
 
+## Language
+The page is in Chinese, English or Spanish (picker in the top bar; first visit follows the browser, the choice is
+kept in `localStorage` `code-analyzer.lang`). Every request the page makes carries `?lang=zh|en|es` (anything
+else, or none, is `zh`), and the server words what it builds -- the conclusion, its Markdown export, the
+timeline blocks, the agent's "not available" reason -- in that language (`code_analyzer/i18n`, keyed by the
+Chinese sentence). The page's own words are in `static/i18n.json`. `tests/test_i18n.py` checks every key in
+the code has an English and a Spanish entry with the same placeholders.
+
+What the AI wrote for the page (`summary_zh`, `fix_zh`) is Chinese. In English or Spanish the conclusion uses
+a translation when there is one (`ai_translation` ledger records: `{"lang", "model", "items": [[sha16 of the
+Chinese, text]]}`), else the AI's English `rationale` and the generic fix, and marks any sentence it could not
+show in the page's language (`reason_lang` / `fix_lang` / `ai_opinion_lang`: `""`, `"en"` or `"zh"`).
+`"untranslated": [str]` lists the Chinese sentences still waiting.
+- `POST /api/e/<id>/translate?lang=en|es` `{}` → `202 {"job": JobSummary}` (kind `translate`): those sentences
+  through the evaluation's own local model, 25 per call; a failed answer is skipped, never half-used. The
+  automatic review does the same at its end when the upload was made from a page in English or Spanish.
+
 ## Endpoints
 
 ### Global
@@ -61,8 +78,8 @@ A non-2xx response carries `{"error": "<human sentence>"}`.
   tools' result and the ledger records `quick_review_skipped` with the reason.
 - `GET /api/e/<id>/conclusion` → `{"conclusion": {"ready": false}}` before the first tool run, else
   `{"ready", "ai": "none"|"partial"|"complete", "headline", "counts", "risks": [Risk], "dismissed": [Risk],
-  "parts": [Part], "other_files": [...], "improve": [Group], "notes": [str]}` (sesip/conclusion.py; UI text is
-  Chinese and built server-side).
+  "parts": [Part], "other_files": [...], "improve": [Group], "notes": [str], "lang", "untranslated"}`
+  (sesip/conclusion.py; the words are built server-side in `?lang`).
   - Risk = `{"pv_id", "level": "high"|"medium"|"unrated", "title", "path", "line", "function", "reason",
     "reason_from": "ai"|"tool", "fix", "fix_from": "ai"|"generic"|"", "sfr": [names], "basis", "verdict",
     "origin", "dismissed_by": ""|"ai"|"analyst"}`. Levels come from the profile: its top level is `high`, the

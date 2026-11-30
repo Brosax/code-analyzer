@@ -46,6 +46,8 @@ from ..evidence.analyze import carry_buildctx, ensure_index, evaluate, reindex
 from ..evidence.store import Store, index_current
 from ..evidence.workspace import EVALUATION_FILE, Workspace, _atomic
 from ..export.listing import LeakFound, export
+from ..i18n import norm as norm_lang
+from ..i18n import tr
 from ..jobs import buildctx_job, compile_db_job, extract_job, lens_job
 from ..jobs.manager import Job, JobManager
 from ..kernel import approvals, tools
@@ -58,6 +60,7 @@ from ..model.evaluation import client_for, local_endpoint, pin_local, public_all
 from ..model.probe import latest_probe
 from ..persist import json_bytes
 from ..sesip import active, conclusion
+from ..sesip import translate as translate_job
 from ..sesip.coverage import coverage
 from ..sesip.diff import compare
 from ..sesip.profile import BUILTINS
@@ -72,7 +75,8 @@ MAX_JSON = 1024 * 1024
 MAX_DOCUMENT = 64 * 1024 * 1024
 DOCX_LIMITS = {"unpacked": 200 * 1024 * 1024, "entries": 2000, "part": 50 * 1024 * 1024, "ratio": 100}
 SOURCE_RADIUS = 40
-STATIC = {"app.js": "text/javascript; charset=utf-8", "app.css": "text/css; charset=utf-8"}
+STATIC = {"app.js": "text/javascript; charset=utf-8", "app.css": "text/css; charset=utf-8",
+          "i18n.json": "application/json; charset=utf-8"}
 _ID = r"[A-Za-z0-9._-]+"
 
 
@@ -93,7 +97,7 @@ class App:
         self.broker = Broker()
         self._conversations: dict[str, Conversation] = {}
         self._deltas: dict[str, list[dict[str, Any]]] = {}
-        self._conclusions: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
+        self._conclusions: dict[tuple[str, str], tuple[tuple[int, int], dict[str, Any]]] = {}
         self.codec = _probed_codec(self.settings)
         self._lock = threading.Lock()
         self.sources = upload.sources_root(home())
@@ -174,7 +178,7 @@ class App:
             raise
         workspace = self.workspace(created["id"])
         workspace.ledger.append("source_uploaded", **unpacked.record(filename))
-        job = self.quick(workspace) if options.get("review") != "off" else None
+        job = self.quick(workspace, norm_lang(options.get("lang"))) if options.get("review") != "off" else None
         return {**created, "files": unpacked.files, "bytes": unpacked.bytes, "skipped": unpacked.skipped,
                 "job": job.summary() if job else None}
 
@@ -199,9 +203,9 @@ class App:
         return {"id": workspace.root.name}
 
     # -- the conversation -------------------------------------------------------------------
-    def agent_available(self) -> tuple[bool, str]:
+    def agent_available(self, lang: str = "zh") -> tuple[bool, str]:
         if disabled_by_env():
-            return False, "CODE_ANALYZER_NO_MODEL=1：模型通道已关闭，按钮仍可用"
+            return False, tr(lang, "CODE_ANALYZER_NO_MODEL=1：模型通道已关闭，按钮仍可用")
         return True, ""
 
     def conversation(self, workspace: Workspace) -> Conversation:
@@ -256,11 +260,12 @@ class App:
             return 0
         return self.jobs.start(workspace.root.name, "review", work)
 
-    def quick(self, workspace: Workspace) -> Job:
+    def quick(self, workspace: Workspace, lang: str = "zh") -> Job:
         """The upload's own review: the tools, then the AI reading every function, as one job.
 
         Uploading is the grant for the AI time (recorded as such).  When the model cannot be used the
-        job still finishes with the tools' result, and the ledger says why the AI did not run."""
+        job still finishes with the tools' result, and the ledger says why the AI did not run.  ``lang``: the
+        uploader's page language -- what the AI wrote for the page is translated into it at the end."""
         def work(job: Job) -> int:
             def log(line: str) -> None:
                 self.jobs.log(job, line)
@@ -280,6 +285,8 @@ class App:
                                             by="upload (quick review)", job=job.id, arguments={"depth": "full"})
                     lens_job.run(workspace, client=client, broker=self.broker, token=job.token, job_id=job.id,
                                  budget_seconds=QUICK_REVIEW_MINUTES * 60, depth="full", progress=log)
+                    if lang != "zh" and not job.token.is_cancelled():
+                        self._translate(workspace, client, job, lang)
                     return outcome.exit_code
                 except (UserError, ModelError) as error:
                     reason = getattr(error, "message", None) or str(error)
@@ -288,9 +295,32 @@ class App:
             return outcome.exit_code
         return self.jobs.start(workspace.root.name, "quick", work)
 
-    def conclusion(self, workspace: Workspace) -> dict[str, Any]:
+    def _translate(self, workspace: Workspace, client: Any, job: Job, lang: str) -> int:
+        """What the AI wrote for the conclusion, into ``lang``.  A failure here costs the page its
+        translation, never the job its result."""
+        if not index_current(workspace.index_path):
+            ensure_index(workspace)
+        texts = self.conclusion(workspace, lang).get("untranslated") or []
+        if not texts:
+            return 0
+        self.jobs.log(job, f"translate: {len(texts)} sentences the AI wrote into {lang}")
+        try:
+            return translate_job.run(workspace, client=client, broker=self.broker, token=job.token, lang=lang,
+                                     texts=texts, progress=lambda line: self.jobs.log(job, line))
+        except (UserError, ModelError) as error:
+            self.jobs.log(job, f"translate: failed: {getattr(error, 'message', None) or error}")
+            return 0
+
+    def translate(self, workspace: Workspace, lang: str) -> Job:
+        def work(job: Job) -> int:
+            client = client_for(workspace, self.settings, review=True)
+            self._translate(workspace, client, job, lang)
+            return 0
+        return self.jobs.start(workspace.root.name, "translate", work)
+
+    def conclusion(self, workspace: Workspace, lang: str = "zh") -> dict[str, Any]:
         """The one-page conclusion, rebuilt only when the ledger or the index changed."""
-        key = workspace.root.name
+        key = (workspace.root.name, lang)
         try:
             stamp = ((workspace.root / "ledger.jsonl").stat().st_size,
                      workspace.index_path.stat().st_mtime_ns if workspace.index_path.exists() else 0)
@@ -308,7 +338,7 @@ class App:
         store = Store(workspace.index_path)
         try:
             result = conclusion.build(workspace, store, active.active_profile(workspace), functions=functions,
-                                      manifest=manifest, inventory=inventory)
+                                      manifest=manifest, inventory=inventory, lang=lang)
         finally:
             store.close()
         with self._lock:
@@ -355,7 +385,8 @@ class App:
             return
         outcome = {"finished": "结束", "failed": "失败", "stopped": "已停止"}.get(job.status, job.status)
         text = f"任务 {job.id}（{job.kind}）{outcome}，退出码 {job.exit_code}" + (f"：{job.error}" if job.error else "")
-        conversation.event(job.id, text)
+        conversation.event(job.id, text, job_event={"id": job.id, "kind": job.kind, "status": job.status,
+                                                    "exit_code": job.exit_code, "error": job.error or ""})
 
     # -- jobs ---------------------------------------------------------------------------
     def run_tools(self, workspace: Workspace, tools: list[str] | None) -> Job:
@@ -405,6 +436,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
         (re.compile(r"/api/evaluations/upload"), "upload"),
         (re.compile(rf"/api/e/({_ID})/run_tools"), "run_tools"),
         (re.compile(rf"/api/e/({_ID})/quick"), "quick"),
+        (re.compile(rf"/api/e/({_ID})/translate"), "translate"),
         (re.compile(rf"/api/e/({_ID})/jobs/(J\d+)/stop"), "stop"),
         (re.compile(rf"/api/e/({_ID})/pvs/(PV-\d+)/status"), "status"),
         (re.compile(rf"/api/e/({_ID})/pvs/accept_proposed"), "accept"),
@@ -521,19 +553,24 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                                           "model_name": app.settings.local_model, "data_root": str(app.data_root),
                                           "max_upload": upload.MAX_UPLOAD}})
 
+        def _lang(self) -> str:
+            """The page's language: ``?lang=`` on every request the page makes (zh when absent)."""
+            return norm_lang(parse_qs(urlsplit(self.path).query).get("lang", [""])[-1])
+
         def get_evaluation(self, evaluation: str, *, query: dict[str, str]) -> None:
             workspace = app.workspace(evaluation)
+            lang = self._lang()
             if not index_current(workspace.index_path):
                 app.rebuild(workspace)  # derived data from an older version: rebuilt in the background
-            available, reason = app.agent_available()
+            available, reason = app.agent_available(lang)
             pin = workspace.evaluation.get("model_pin")
             if available and not pin:
-                available, reason = False, "还没有钉住模型主机：在「档案」页点「钉住本地模型主机」"
+                available, reason = False, tr(lang, "还没有钉住模型主机：在「档案」页点「钉住本地模型主机」")
             conversation = app._conversations.get(evaluation)
             self._json(200, {"evaluation": app.summary(workspace),
                              "profile": active.view(active.active_profile(workspace)),
                              "jobs": [job.summary() for job in app.jobs.jobs(evaluation)],
-                             "blocks": blocks(workspace.ledger.read()), "triage": app.triage(workspace),
+                             "blocks": blocks(workspace.ledger.read(), lang=lang), "triage": app.triage(workspace),
                              "agent": {"available": available, "reason": reason, "codec": app.codec,
                                        "busy": bool(conversation and conversation.busy),
                                        "model": app.settings.local_model},
@@ -587,17 +624,19 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                     store.close()
 
         def get_conclusion(self, evaluation: str, *, query: dict[str, str]) -> None:
-            self._json(200, {"conclusion": app.conclusion(app.workspace(evaluation))})
+            self._json(200, {"conclusion": app.conclusion(app.workspace(evaluation), self._lang())})
 
         def get_conclusion_md(self, evaluation: str, *, query: dict[str, str]) -> None:
             workspace = app.workspace(evaluation)
-            result = app.conclusion(workspace)
+            lang = self._lang()
+            result = app.conclusion(workspace, lang)
             if not result.get("ready"):
                 raise HttpError(409, "there is no conclusion yet; the tools have not run")
             text = conclusion.to_markdown(result, evaluation, source=str(workspace.evaluation.get("source") or ""),
-                                          at=time.strftime("%Y-%m-%d %H:%M"))
+                                          at=time.strftime("%Y-%m-%d %H:%M"), lang=lang)
+            suffix = "" if lang == "zh" else f"-{lang}"
             self._send(200, text.encode("utf-8"), "text/markdown; charset=utf-8", {
-                "Content-Disposition": f'attachment; filename="{evaluation}-conclusion.md"'})
+                "Content-Disposition": f'attachment; filename="{evaluation}-conclusion{suffix}.md"'})
 
         def get_diff(self, evaluation: str, *, query: dict[str, str]) -> None:
             head = app.workspace(evaluation)
@@ -654,13 +693,14 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             except ValueError:
                 after = 0
             version = -1
+            lang = self._lang()
             seen_jobs: dict[str, str] = {}
             _, delta_index = app.deltas_since(evaluation, 0)
             deadline = time.monotonic() + 3600
             try:
                 while time.monotonic() < deadline:
                     records = workspace.ledger.read()
-                    for item in blocks(records, after):
+                    for item in blocks(records, after, lang):
                         self._event("block", item, item["id"])
                         if item["kind"] == "summary":
                             self._event("triage", app.triage(workspace) or {})
@@ -752,7 +792,23 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             """Run the tools and the full AI review again (e.g. after the model host came back)."""
             self._json_body()
             try:
-                job = app.quick(app.workspace(evaluation))
+                job = app.quick(app.workspace(evaluation), self._lang())
+            except UserError as error:
+                raise HttpError(409, str(error)) from None
+            self._json(202, {"job": job.summary()})
+
+        def post_translate(self, evaluation: str) -> None:
+            """Translate what the AI wrote for the conclusion into the page's language (local model)."""
+            self._json_body()
+            lang = self._lang()
+            if lang == "zh":
+                raise HttpError(400, "the AI already wrote the page's sentences in Chinese")
+            workspace = app.workspace(evaluation)
+            available, reason = app.agent_available(lang)
+            if not available or not workspace.evaluation.get("model_pin"):
+                raise HttpError(409, reason or "no pinned model host")
+            try:
+                job = app.translate(workspace, lang)
             except UserError as error:
                 raise HttpError(409, str(error)) from None
             self._json(202, {"job": job.summary()})

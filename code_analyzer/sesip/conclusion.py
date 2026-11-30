@@ -26,6 +26,7 @@ keep a file out of it: a certificate cannot rest on "nobody said anything".
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -33,6 +34,7 @@ from typing import Any
 
 from ..evidence.store import Store
 from ..evidence.workspace import Workspace
+from ..i18n import join, tr
 from .profile import Profile
 
 # What a defect family is called on the page, and the usual way to fix it.  The fix is generic by
@@ -129,11 +131,17 @@ MAX_WALK = 50_000
 
 
 def build(workspace: Workspace, store: Store, profile: Profile, *, functions: dict[str, list[str]] | None = None,
-          manifest: dict[str, Any] | None = None, inventory: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """``functions``: path -> the names of the functions in it (None: no function index yet)."""
+          manifest: dict[str, Any] | None = None, inventory: list[dict[str, Any]] | None = None,
+          lang: str = "zh") -> dict[str, Any]:
+    """``functions``: path -> the names of the functions in it (None: no function index yet).
+
+    ``lang``: the page's words.  What the AI wrote for the page it wrote in Chinese; in another language
+    its translation is used when one was made (``ai_translation`` records), else the AI's own English
+    ``rationale``, and ``untranslated`` lists the Chinese sentences still waiting for one."""
     buckets = _level_buckets(profile)
     ranks = {str(item["id"]): int(item.get("rank", 0)) for item in profile.data.get("level", [])}
-    sfr_titles = {s["id"]: _sfr_name(s) for s in profile.data.get("sfr", [])}
+    sfr_titles = {s["id"]: _sfr_name(s, lang) for s in profile.data.get("sfr", [])}
+    words = _Words(lang, translations(workspace, lang) if lang != "zh" else {})
     reviews = workspace.ledger.of("ai_review")
     ai_ran = any(r.get("status") in ("done", "cached") for r in reviews)
 
@@ -155,20 +163,23 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
             # the model, asked for a level, said "style" (both seen on Juliet): a person grades it.
             bucket = "unrated"
         if row.get("status") in ("false_positive", "not_exploitable"):
-            dismissed.append(_item(row, members, sfr_titles, bucket, by="analyst"))
+            dismissed.append(_item(row, members, sfr_titles, bucket, words, by="analyst"))
         elif verdict == "FALSE_POSITIVE" and bucket == "high":
             # Seen on the de-labelled Juliet run: a NULL dereference cppcheck reported at level error, the
             # model answered FALSE_POSITIVE with a rationale that says the defect is proven.  A top-level
             # tool finding does not leave the list on the model's word; a person settles it.
-            item = _item(row, members, sfr_titles, bucket)
+            item = _item(row, members, sfr_titles, bucket, words)
+            opinion, opinion_lang = words.ai(ai.get("summary_zh"), ai.get("rationale"))
+            generic = FAMILY_ZH.get(str(row.get("family") or ""), ("", ""))[1]
             item.update(disputed=True, reason=str((members[0] if members else {}).get("message") or "")[:900],
-                        reason_from="tool", fix=FAMILY_ZH.get(str(row.get("family") or ""), ("", ""))[1],
-                        fix_from="generic", ai_opinion=str(ai.get("summary_zh") or ai.get("rationale") or "")[:400],
-                        basis=f"{'、'.join(item['tools']) or '工具'} 报出；AI 复核认为不成立，等级为高，保留待人确认")
+                        reason_from="tool", reason_lang="", fix=tr(lang, generic) if generic else "",
+                        fix_from="generic", fix_lang="", ai_opinion=opinion[:400], ai_opinion_lang=opinion_lang,
+                        basis=tr(lang, "{tools} 报出；AI 复核认为不成立，等级为高，保留待人确认",
+                                 tools=join(lang, item["tools"]) or tr(lang, "工具")))
             risks.append(item)
             open_on[str(row["path"])] += 1
         elif verdict == "FALSE_POSITIVE":
-            dismissed.append(_item(row, members, sfr_titles, bucket, by="ai"))
+            dismissed.append(_item(row, members, sfr_titles, bucket, words, by="ai"))
             if bucket != "low":
                 # A hint below the list threshold never blocks "clear" when nobody read it, so it must
                 # not block it because the AI read it and said no.
@@ -176,17 +187,17 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
         elif bucket == "low":
             low.append((str(row.get("family") or ""), str(row["path"])))
         else:
-            risks.append(_item(row, members, sfr_titles, bucket))
+            risks.append(_item(row, members, sfr_titles, bucket, words))
             open_on[str(row["path"])] += 1
             if verdict == "UNCERTAIN":
                 uncertain_on[str(row["path"])] += 1
     risks.sort(key=lambda r: (_BUCKET_ORDER[r["level"]], _VERDICT_ORDER.get(r["verdict"], 2), -r["priority"],
                               r["path"], r["line"]))
 
-    improve = _improve(store, low)
-    parts, other = _parts(workspace, reviews, functions, manifest, inventory, open_on, ai_ruled_out, ai_ran)
+    improve = _improve(store, low, lang)
+    parts, other = _parts(workspace, reviews, functions, manifest, inventory, open_on, ai_ruled_out, ai_ran, lang)
     states = Counter(part["state"] for part in parts)
-    notes = _notes(workspace, store, manifest, reviews, ai_ran)
+    notes = _notes(workspace, store, manifest, reviews, ai_ran, lang)
     counts = {"disputed": sum(1 for r in risks if r["disputed"]),
               "high": sum(1 for r in risks if r["level"] == "high"),
               "medium": sum(1 for r in risks if r["level"] == "medium"),
@@ -199,9 +210,57 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
               "improve_items": sum(group["count"] for group in improve)}
     ai_state = "none" if not ai_ran else "partial" if any(
         r.get("status") in ("unscheduled", "failed") for r in _latest(reviews).values()) else "complete"
-    return {"ready": manifest is not None, "ai": ai_state, "counts": counts, "headline": _headline(counts, ai_state),
-            "risks": risks, "dismissed": dismissed, "parts": parts, "other_files": other, "improve": improve,
-            "notes": notes}
+    return {"ready": manifest is not None, "lang": lang, "ai": ai_state, "counts": counts,
+            "headline": _headline(counts, ai_state, lang), "risks": risks, "dismissed": dismissed, "parts": parts,
+            "other_files": other, "improve": improve, "notes": notes, "untranslated": sorted(words.missing)}
+
+
+# -- what the AI wrote, in the page's language ----------------------------------------------------
+def text_sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def translations(workspace: Workspace, lang: str) -> dict[str, str]:
+    """sha of a Chinese sentence -> its translation, from every ``ai_translation`` record (latest wins)."""
+    out: dict[str, str] = {}
+    for record in workspace.ledger.of("ai_translation"):
+        if record.get("lang") == lang:
+            for sha, text in record.get("items") or []:
+                if isinstance(sha, str) and isinstance(text, str) and text.strip():
+                    out[sha] = text.strip()
+    return out
+
+
+class _Words:
+    """Picks, for one sentence the AI wrote in Chinese, what the page in ``lang`` shows -- and says in what
+    language that is, so the page can mark a sentence it could not show in its own."""
+
+    def __init__(self, lang: str, table: dict[str, str]) -> None:
+        self.lang, self.table, self.missing = lang, table, set()
+
+    def zh(self, text: Any) -> tuple[str, str]:
+        """(text, its language) for a Chinese sentence: its translation, or itself, marked."""
+        text = str(text or "").strip()
+        if not text or self.lang == "zh":
+            return text, ""
+        found = self.table.get(text_sha(text))
+        if found:
+            return found, ""
+        self.missing.add(text)
+        return text, "zh"
+
+    def ai(self, summary_zh: Any, rationale: Any) -> tuple[str, str]:
+        """The AI's one-line summary for the page, falling back to its English rationale."""
+        summary, rationale = str(summary_zh or "").strip(), str(rationale or "").strip()
+        if self.lang == "zh":
+            return summary or rationale, "en" if rationale and not summary else ""
+        if summary:
+            text, marked = self.zh(summary)
+            if not marked:
+                return text, ""
+        if rationale:
+            return rationale, "" if self.lang == "en" else "en"
+        return summary, "zh" if summary else ""
 
 
 # -- entries ------------------------------------------------------------------------------------
@@ -235,13 +294,16 @@ def _effective_level(row: dict[str, Any], ai: dict[str, Any], first: dict[str, A
     return base or said
 
 
-def _sfr_name(sfr: dict[str, Any]) -> str:
+def _sfr_name(sfr: dict[str, Any], lang: str = "zh") -> str:
     catalogue = str(sfr.get("catalogue") or "")
-    return SFR_ZH.get(catalogue) or str(sfr.get("title") or catalogue or sfr["id"])
+    if lang == "en" and catalogue:
+        return catalogue
+    return tr(lang, SFR_ZH[catalogue]) if catalogue in SFR_ZH else str(sfr.get("title") or catalogue or sfr["id"])
 
 
-def _item(row: dict[str, Any], members: list[dict[str, Any]], sfr_titles: dict[str, str], bucket: str, *,
-          by: str = "") -> dict[str, Any]:
+def _item(row: dict[str, Any], members: list[dict[str, Any]], sfr_titles: dict[str, str], bucket: str,
+          words: _Words, *, by: str = "") -> dict[str, Any]:
+    lang = words.lang
     first = members[0] if members else {}
     ai = row.get("ai") or {}
     verdict = str(ai.get("verdict") or "")
@@ -250,26 +312,35 @@ def _item(row: dict[str, Any], members: list[dict[str, Any]], sfr_titles: dict[s
     from_ai = row.get("origin") == "ai"
     tools = [t for t in row.get("tools") or [] if t != "ai"]
     if from_ai:
-        basis = "AI 发现，第二次独立复核" + ("确认" if str(first.get("verdict")) == "CONFIRMED" else "认为很可能成立")
+        basis = tr(lang, "AI 发现，第二次独立复核确认" if str(first.get("verdict")) == "CONFIRMED"
+                   else "AI 发现，第二次独立复核认为很可能成立")
     else:
-        basis = f"{'、'.join(tools) or '工具'} 报出，{VERDICT_ZH.get(verdict, verdict)}"
+        basis = tr(lang, "{tools} 报出，{verdict}", tools=join(lang, tools) or tr(lang, "工具"),
+                   verdict=tr(lang, VERDICT_ZH[verdict]) if verdict in VERDICT_ZH else verdict)
+    reason, reason_lang = words.ai(ai.get("summary_zh") or first.get("summary_zh"),
+                                   ai.get("rationale") or first.get("rationale"))
+    if not reason:
+        reason = str(first.get("message") or "")  # the tool's own words, as the tool wrote them
+    ai_fix, fix_lang = words.zh(ai.get("fix_zh") or first.get("fix_zh"))
+    if fix_lang and fix:
+        ai_fix = ""  # not translated yet: the generic advice in the page's language reads better
     return {
         "pv_id": row["pv_id"], "level": bucket,
-        "title": title or str(first.get("message") or family or "工具告警")[:160],
+        "title": tr(lang, title) if title else str(first.get("message") or family or tr(lang, "工具告警"))[:160],
         "path": str(row["path"]), "line": int(row["line_start"]), "line_end": int(row["line_end"]),
         "function": str(row.get("function") or ""),
-        "reason": str(ai.get("summary_zh") or first.get("summary_zh") or ai.get("rationale")
-                      or first.get("rationale") or first.get("message") or "")[:900],
+        "reason": reason[:900], "reason_lang": reason_lang,
         "reason_from": "ai" if (ai.get("summary_zh") or ai.get("rationale") or from_ai) else "tool",
-        "fix": str(ai.get("fix_zh") or first.get("fix_zh") or fix),
-        "fix_from": "ai" if (ai.get("fix_zh") or first.get("fix_zh")) else "generic" if fix else "",
+        "fix": ai_fix or (tr(lang, fix) if fix else ""), "fix_lang": fix_lang if ai_fix else "",
+        "fix_from": "ai" if ai_fix else "generic" if fix else "",
         "sfr": [sfr_titles.get(link["id"], link["id"]) for link in row.get("sfr") or []],
         "basis": basis, "verdict": verdict, "origin": "ai" if from_ai else "tool", "tools": tools,
         "priority": int(row.get("priority") or 0), "dismissed_by": by, "disputed": False, "ai_opinion": "",
+        "ai_opinion_lang": "",
     }
 
 
-def _improve(store: Store, low: list[tuple[str, str]]) -> list[dict[str, Any]]:
+def _improve(store: Store, low: list[tuple[str, str]], lang: str = "zh") -> list[dict[str, Any]]:
     """Everything below the list threshold, one row per kind of thing."""
     rows = [(str(r[0] or ""), str(r[1] or "")) for r in store.db.execute(
         "SELECT family, path FROM clusters WHERE cluster_id NOT IN (SELECT cluster_id FROM pvs)")]
@@ -281,7 +352,9 @@ def _improve(store: Store, low: list[tuple[str, str]]) -> list[dict[str, Any]]:
         title, fix = FAMILY_ZH.get(family, ("", ""))
         count = sum(paths.values())
         top, top_count = paths.most_common(1)[0]
-        out.append({"family": family, "title": title or f"其他工具提示（{family or '未分类'}）", "fix": fix,
+        out.append({"family": family, "fix": tr(lang, fix) if fix else "",
+                    "title": tr(lang, title) if title else tr(lang, "其他工具提示（{kind}）",
+                                                             kind=family or tr(lang, "未分类")),
                     "count": count, "files": len(paths), "top_file": top, "top_file_count": top_count})
     return sorted(out, key=lambda group: (-group["count"], group["family"]))
 
@@ -299,7 +372,8 @@ def _latest(reviews: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
 
 def _parts(workspace: Workspace, reviews: list[dict[str, Any]], functions: dict[str, list[str]] | None,
            manifest: dict[str, Any] | None, inventory: list[dict[str, Any]] | None, open_on: Counter[str],
-           ai_ruled_out: Counter[str], ai_ran: bool) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+           ai_ruled_out: Counter[str], ai_ran: bool,
+           lang: str = "zh") -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     reached: dict[str, set[str]] = defaultdict(set)     # path -> tools that really analysed it
     for tool, record in ((manifest or {}).get("tools") or {}).items():
         for unit in record.get("units") or []:
@@ -340,33 +414,33 @@ def _parts(workspace: Workspace, reviews: list[dict[str, Any]], functions: dict[
             state = "risk"
         elif not tools and not done:
             state = "unchecked"
-            why.append("工具和 AI 都没有分析到这个文件")
+            why.append(tr(lang, "工具和 AI 都没有分析到这个文件"))
         elif not ai_ran or not names or not done:
             state = "tools_only"
-            why.append("AI 没有运行" if not ai_ran else "文件里没有函数" if not names else "AI 没有看这个文件")
+            why.append(tr(lang, "AI 没有运行" if not ai_ran else "文件里没有函数" if not names else "AI 没有看这个文件"))
         else:
             missing = len(names) - len(done)
             if missing:
-                why.append(f"{missing} 个函数 AI 没看完")
+                why.append(tr(lang, "{n} 个函数 AI 没看完", n=missing))
             if any(n in unfinished[path] for n in names):
-                why.append("部分审查没有完成")
+                why.append(tr(lang, "部分审查没有完成"))
             if ungrounded[path] > 0:
-                why.append(f"AI 有 {ungrounded[path]} 个说法没通过原文核对")
+                why.append(tr(lang, "AI 有 {n} 个说法没通过原文核对", n=ungrounded[path]))
             if unconfirmed[path]:
-                why.append(f"AI 提出的 {unconfirmed[path]} 个疑点复核后未确认")
+                why.append(tr(lang, "AI 提出的 {n} 个疑点复核后未确认", n=unconfirmed[path]))
             if ai_ruled_out[path]:
-                why.append(f"{ai_ruled_out[path]} 条达到清单阈值的工具告警只由 AI 判为不成立")
+                why.append(tr(lang, "{n} 条达到清单阈值的工具告警只由 AI 判为不成立", n=ai_ruled_out[path]))
             if not tools:
-                why.append("静态工具没能分析这个文件")
+                why.append(tr(lang, "静态工具没能分析这个文件"))
             state = "partial" if why else "clear"
         parts.append({"path": path, "state": state, "functions": len(names), "looked": len(done), "tools": tools,
-                      "open": open_on[path], "why": "；".join(why)})
+                      "open": open_on[path], "why": tr(lang, "；").join(why)})
     order = {"unchecked": 0, "partial": 1, "tools_only": 2, "clear": 3, "risk": 4}
     parts.sort(key=lambda part: (order[part["state"]], part["path"]))
-    return parts, _other_files(workspace.source, known)
+    return parts, _other_files(workspace.source, known, lang)
 
 
-def _other_files(source: Path, known: set[str]) -> list[dict[str, Any]]:
+def _other_files(source: Path, known: set[str], lang: str = "zh") -> list[dict[str, Any]]:
     """What was uploaded but is not C/C++ source: binaries cannot be reviewed at all, and say so."""
     binary: list[str] = []
     rest = 0
@@ -387,16 +461,16 @@ def _other_files(source: Path, known: set[str]) -> list[dict[str, Any]]:
     out = []
     if binary:
         out.append({"kind": "binary", "count": len(binary), "examples": binary[:5],
-                    "why": "只有二进制，没有源码，无法检查"})
+                    "why": tr(lang, "只有二进制，没有源码，无法检查")})
     if rest:
         out.append({"kind": "other", "count": rest, "examples": [],
-                    "why": "不是 C/C++ 源码（文档、脚本、配置等），没有分析"})
+                    "why": tr(lang, "不是 C/C++ 源码（文档、脚本、配置等），没有分析")})
     return out
 
 
 # -- words --------------------------------------------------------------------------------------
 def _notes(workspace: Workspace, store: Store, manifest: dict[str, Any] | None, reviews: list[dict[str, Any]],
-           ai_ran: bool) -> list[str]:
+           ai_ran: bool, lang: str = "zh") -> list[str]:
     notes = []
     for tool, record in ((manifest or {}).get("tools") or {}).items():
         units = record.get("units") or []
@@ -404,59 +478,60 @@ def _notes(workspace: Workspace, store: Store, manifest: dict[str, Any] | None, 
         if record.get("status") in (None, "completed", "not_requested") and not failed:
             continue
         if not failed:
-            notes.append(f"{tool} 没有完整运行（状态 {record.get('status')}）。")
+            notes.append(tr(lang, "{tool} 没有完整运行（状态 {status}）。", tool=tool, status=record.get("status")))
             continue
         files = sum(len(u.get("input_files") or []) for u in failed)
         classes = Counter(str(u.get("failure_class") or "") for u in failed)
         kind, _ = classes.most_common(1)[0]
         missing = Counter(name for u in failed for name in u.get("missing_includes") or [])
-        detail = FAILURE_ZH.get(kind, kind or "原因见明细")
+        detail = tr(lang, FAILURE_ZH[kind]) if kind in FAILURE_ZH else kind or tr(lang, "原因见明细")
         if missing:
-            detail += "：" + "、".join(name for name, _ in missing.most_common(3))
-        notes.append(f"{tool} 有 {files} 个文件没能分析（{detail}）。")
+            detail += tr(lang, "：") + join(lang, [name for name, _ in missing.most_common(3)])
+        notes.append(tr(lang, "{tool} 有 {n} 个文件没能分析（{detail}）。", tool=tool, n=files, detail=detail))
     counts = store.counts()
     triage = store.triage_counts()
     if counts.get("findings"):
-        notes.append(f"工具原始输出 {counts['findings']} 条，合并重复后 {counts['clusters']} 条，"
-                     f"其中 {triage.get('listed', 0)} 条达到清单阈值。")
+        notes.append(tr(lang, "工具原始输出 {findings} 条，合并重复后 {clusters} 条，其中 {listed} 条达到清单阈值。",
+                        findings=counts["findings"], clusters=counts["clusters"], listed=triage.get("listed", 0)))
     if not ai_ran:
-        notes.append("AI 没有运行：以上只有静态工具的结果，“未发现风险”一栏因此为空。")
+        notes.append(tr(lang, "AI 没有运行：以上只有静态工具的结果，“未发现风险”一栏因此为空。"))
     else:
         latest = _latest(reviews).values()
         done = sum(1 for r in latest if r.get("status") in ("done", "cached"))
         failed = sum(1 for r in latest if r.get("status") == "failed")
         waiting = Counter(str(r.get("reason") or "") for r in latest if r.get("status") == "unscheduled")
-        text = f"AI 完成 {done} 次审查"
+        parts = [tr(lang, "AI 完成 {n} 次审查", n=done)]
         if failed:
-            text += f"，{failed} 次回答不合格被丢弃"
+            parts.append(tr(lang, "{n} 次回答不合格被丢弃", n=failed))
         if waiting:
             reason, _ = waiting.most_common(1)[0]
-            text += f"，{sum(waiting.values())} 次没有排上（{_reason_zh(reason)}）"
-        notes.append(text + "。")
+            parts.append(tr(lang, "{n} 次没有排上（{why}）", n=sum(waiting.values()), why=_reason_text(reason, lang)))
+        notes.append(tr(lang, "，").join(parts) + tr(lang, "。"))
     return notes
 
 
-def _reason_zh(reason: str) -> str:
+def _reason_text(reason: str, lang: str = "zh") -> str:
     if "budget" in reason.lower():
-        return "时间额度用完"
+        return tr(lang, "时间额度用完")
     if "window" in reason.lower():
-        return "函数太长，超出模型窗口"
-    return reason or "原因未记录"
+        return tr(lang, "函数太长，超出模型窗口")
+    return reason or tr(lang, "原因未记录")
 
 
-def _headline(counts: dict[str, int], ai_state: str) -> str:
+def _headline(counts: dict[str, int], ai_state: str, lang: str = "zh") -> str:
     risks = counts["high"] + counts["medium"] + counts["unrated"]
     if risks:
-        parts = [f"高 {counts['high']}" if counts["high"] else "", f"中 {counts['medium']}" if counts["medium"] else "",
-                 f"待定级 {counts['unrated']}" if counts["unrated"] else ""]
-        text = f"发现 {risks} 处需要处理的风险（{'、'.join(p for p in parts if p)}）。"
+        parts = [tr(lang, "高 {n}", n=counts["high"]) if counts["high"] else "",
+                 tr(lang, "中 {n}", n=counts["medium"]) if counts["medium"] else "",
+                 tr(lang, "待定级 {n}", n=counts["unrated"]) if counts["unrated"] else ""]
+        text = tr(lang, "发现 {n} 处需要处理的风险（{parts}）。", n=risks, parts=join(lang, parts))
     else:
-        text = "没有发现达到清单阈值的风险。"
+        text = tr(lang, "没有发现达到清单阈值的风险。")
     if ai_state == "none":
-        return text + "AI 没有运行，这只是静态工具的结果。"
-    text += f"{counts['clear']} 个文件完整检查后没有发现问题"
+        return text + tr(lang, "AI 没有运行，这只是静态工具的结果。")
+    text += tr(lang, "{n} 个文件完整检查后没有发现问题", n=counts["clear"])
     unfinished = counts["partial"] + counts["tools_only"] + counts["unchecked"]
-    return text + (f"，{unfinished} 个文件没有查完或无法检查。" if unfinished else "。")
+    return text + (tr(lang, "，{n} 个文件没有查完或无法检查。", n=unfinished) if unfinished else tr(lang, "。"))
 
 
 def load_manifest(workspace: Workspace) -> tuple[dict[str, Any] | None, list[dict[str, Any]] | None, Path | None]:
@@ -477,57 +552,70 @@ LEVEL_ZH = {"high": "高", "medium": "中", "unrated": "待定级", "low": "低"
 STATE_ZH = {"clear": "已查", "partial": "部分检查", "tools_only": "仅工具", "unchecked": "未检查"}
 
 
-def to_markdown(result: dict[str, Any], name: str, *, source: str = "", at: str = "") -> str:
+def to_markdown(result: dict[str, Any], name: str, *, source: str = "", at: str = "", lang: str = "zh") -> str:
     """The conclusion as a document to hand on: the same three sections, nothing the page does not say."""
-    lines = [f"# 代码审查结论：{name}", ""]
+    def t(key: str, /, **values: Any) -> str:
+        return tr(lang, key, **values)
+
+    def marked(text: str, text_lang: str) -> str:
+        return f"{text} {t('（中文原文）' if text_lang == 'zh' else '（英文原文）')}" if text_lang else text
+
+    lines = [t("# 代码审查结论：{name}", name=name), ""]
     if source or at:
-        lines += [" · ".join(part for part in (f"源码 `{source}`" if source else "", at) if part), ""]
+        lines += [" · ".join(part for part in (t("源码 `{source}`", source=source) if source else "", at) if part), ""]
     lines += [result.get("headline", ""), ""]
     if result.get("ai") == "none":
-        lines += ["> AI 没有运行，以下只有静态工具的结果。", ""]
+        lines += [t("> AI 没有运行，以下只有静态工具的结果。"), ""]
     elif result.get("ai") == "partial":
-        lines += ["> AI 审查没有全部完成，“未发现风险”一节因此不完整。", ""]
-    lines += ["## 有风险", ""]
+        lines += [t("> AI 审查没有全部完成，“未发现风险”一节因此不完整。"), ""]
+    lines += [t("## 有风险"), ""]
     if not result["risks"]:
-        lines += ["没有达到清单阈值的风险。", ""]
+        lines += [t("没有达到清单阈值的风险。"), ""]
     for index, risk in enumerate(result["risks"], 1):
         where = f"`{risk['path']}:{risk['line']}`" + (f" · `{risk['function']}()`" if risk["function"] else "")
-        lines += [f"### {index}. [{LEVEL_ZH.get(risk['level'], risk['level'])}] {risk['title']}（{risk['pv_id']}）", "",
-                  f"- 位置：{where}",
-                  f"- 原因（{'AI' if risk['reason_from'] == 'ai' else '工具'}）：{risk['reason']}"]
+        lines += [t("### {i}. [{level}] {title}（{pv}）", i=index, level=t(LEVEL_ZH.get(risk["level"], risk["level"])),
+                    title=risk["title"], pv=risk["pv_id"]), "",
+                  t("- 位置：{where}", where=where),
+                  t("- 原因（AI）：{text}" if risk["reason_from"] == "ai" else "- 原因（工具）：{text}",
+                    text=marked(risk["reason"], risk.get("reason_lang", "")))]
         if risk["sfr"]:
-            lines.append(f"- SESIP：{'、'.join(risk['sfr'])}")
+            lines.append(t("- SESIP：{names}", names=join(lang, risk["sfr"])))
         if risk["disputed"]:
-            lines.append(f"- AI 意见（认为不成立，待人确认）：{risk['ai_opinion']}")
+            lines.append(t("- AI 意见（认为不成立，待人确认）：{text}",
+                           text=marked(risk["ai_opinion"], risk.get("ai_opinion_lang", ""))))
         if risk["fix"]:
-            lines.append(f"- 建议{'（AI）' if risk['fix_from'] == 'ai' else '（通用）'}：{risk['fix']}")
-        lines += [f"- 依据：{risk['basis']}", ""]
+            lines.append(t("- 建议（AI）：{text}" if risk["fix_from"] == "ai" else "- 建议（通用）：{text}",
+                           text=marked(risk["fix"], risk.get("fix_lang", ""))))
+        lines += [t("- 依据：{text}", text=risk["basis"]), ""]
     if result["dismissed"]:
-        lines += [f"另有 {len(result['dismissed'])} 条工具告警被判为不成立，没有列在上面：", ""]
-        lines += [f"- `{d['path']}:{d['line']}` {d['title']}（{'AI' if d['dismissed_by'] == 'ai' else '人工'}判定，{d['pv_id']}）"
+        lines += [t("另有 {n} 条工具告警被判为不成立，没有列在上面：", n=len(result["dismissed"])), ""]
+        lines += [f"- `{d['path']}:{d['line']}` " + t("{title}（AI 判定，{pv}）" if d["dismissed_by"] == "ai"
+                                                      else "{title}（人工判定，{pv}）", title=d["title"], pv=d["pv_id"])
                   for d in result["dismissed"]]
         lines.append("")
-    lines += ["## 未发现风险", "",
-              "只有工具分析过、AI 把每个函数都看过、并且没有任何未决问题的文件，才算“已查”。",
-              "“已查”表示工具和 AI 都看过、没有发现问题，不等于证明没有缺陷：实测中 AI 通读会漏掉一部分缺陷。", "",
-              "| 状态 | 文件 | 说明 |", "|---|---|---|"]
+    lines += [t("## 未发现风险"), "",
+              t("只有工具分析过、AI 把每个函数都看过、并且没有任何未决问题的文件，才算“已查”。"),
+              t("“已查”表示工具和 AI 都看过、没有发现问题，不等于证明没有缺陷：实测中 AI 通读会漏掉一部分缺陷。"), "",
+              t("| 状态 | 文件 | 说明 |"), "|---|---|---|"]
     for part in result["parts"]:
         if part["state"] == "risk":
             continue
-        note = (f"{' + '.join(part['tools'])} + AI，{part['functions']} 个函数全部看过" if part["state"] == "clear"
-                else "；".join(x for x in (f"AI 看过 {part['looked']}/{part['functions']} 个函数" if part["functions"] else "",
-                                          part["why"]) if x))
-        lines.append(f"| {STATE_ZH[part['state']]} | `{part['path']}` | {note} |")
+        note = (t("{tools} + AI，{n} 个函数全部看过", tools=" + ".join(part["tools"]), n=part["functions"])
+                if part["state"] == "clear"
+                else t("；").join(x for x in (t("AI 看过 {looked}/{n} 个函数", looked=part["looked"], n=part["functions"])
+                                              if part["functions"] else "", part["why"]) if x))
+        lines.append(f"| {t(STATE_ZH[part['state']])} | `{part['path']}` | {note} |")
     for other in result["other_files"]:
-        kind = "二进制文件" if other["kind"] == "binary" else "其他文件"
-        lines.append(f"| {'未检查' if other['kind'] == 'binary' else '未分析'} | {other['count']} 个{kind} | {other['why']} |")
-    lines += ["", "## 可以优化", ""]
+        binary = other["kind"] == "binary"
+        lines.append(f"| {t('未检查' if binary else '未分析')} | "
+                     f"{t('{n} 个二进制文件' if binary else '{n} 个其他文件', n=other['count'])} | {other['why']} |")
+    lines += ["", t("## 可以优化"), ""]
     if not result["improve"]:
-        lines.append("没有低于阈值的提示。")
+        lines.append(t("没有低于阈值的提示。"))
     for group in result["improve"]:
-        where = (f"分布在 {group['files']} 个文件，最多的是 `{group['top_file']}`" if group["files"] > 1
-                 else f"在 `{group['top_file']}`")
-        lines.append(f"- {group['count']} 处{group['title']}：{where}" + (f"。{group['fix']}" if group["fix"] else ""))
-    lines += ["", "## 分析情况", ""] + [f"- {note}" for note in result["notes"]]
+        where = (t("分布在 {n} 个文件，最多的是 `{top}`", n=group["files"], top=group["top_file"]) if group["files"] > 1
+                 else t("在 `{top}`", top=group["top_file"]))
+        lines.append(t("- {n} 处{title}：{where}", n=group["count"], title=group["title"], where=where)
+                     + (t("。{fix}", fix=group["fix"]) if group["fix"] else ""))
+    lines += ["", t("## 分析情况"), ""] + [f"- {note}" for note in result["notes"]]
     return "\n".join(lines) + "\n"
-

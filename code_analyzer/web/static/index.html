@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>code-analyzer · 评估</title>
+<title>code-analyzer</title>
 <link rel="stylesheet" href="static/app.css">
 <script src="static/app.js" defer></script>
 </head>
@@ -11,35 +11,36 @@
 <header class="topbar">
   <div class="brand">code-analyzer</div>
   <div id="eval-head" class="eval-head"></div>
-  <button id="switch-eval" class="btn small ghost" type="button" hidden>切换评估</button>
+  <button id="switch-eval" class="btn small ghost" type="button" hidden data-t="切换评估">切换评估</button>
   <div id="badges" class="badges"></div>
-  <ol id="stages" class="stages" aria-label="评估阶段"></ol>
+  <ol id="stages" class="stages" aria-label="评估阶段" data-t-aria="评估阶段"></ol>
+  <select id="lang" class="lang-pick small" aria-label="Language / 语言 / Idioma"></select>
 </header>
 
 <main id="picker" class="picker" hidden></main>
 
 <main id="workspace" class="workspace" hidden>
   <section class="pane pane-left" aria-labelledby="timeline-title">
-    <h2 id="timeline-title" class="pane-title">时间线</h2>
+    <h2 id="timeline-title" class="pane-title" data-t="时间线">时间线</h2>
     <ol id="timeline" class="timeline"></ol>
     <form id="composer" class="composer">
-      <label class="sr-only" for="composer-input">对话</label>
-      <textarea id="composer-input" rows="2" disabled placeholder="正在连接…"></textarea>
+      <label class="sr-only" for="composer-input" data-t="对话">对话</label>
+      <textarea id="composer-input" rows="2" disabled placeholder="正在连接…" data-t-placeholder="正在连接…"></textarea>
       <div class="composer-actions">
-        <button id="composer-stop" class="btn small danger" type="button" hidden>打断</button>
-        <button id="composer-send" class="btn primary" type="submit" disabled>发送</button>
+        <button id="composer-stop" class="btn small danger" type="button" hidden data-t="打断">打断</button>
+        <button id="composer-send" class="btn primary" type="submit" disabled data-t="发送">发送</button>
       </div>
     </form>
   </section>
 
-  <section class="pane pane-right" aria-label="工作区">
-    <div id="tabs" class="tabs" role="tablist" aria-label="视图">
-      <button type="button" role="tab" id="tab-conclusion" data-tab="conclusion" aria-controls="panel">结论</button>
-      <button type="button" role="tab" id="tab-list" data-tab="list" aria-controls="panel">清单</button>
-      <button type="button" role="tab" id="tab-evidence" data-tab="evidence" aria-controls="panel">证据</button>
-      <button type="button" role="tab" id="tab-profile" data-tab="profile" aria-controls="panel">档案</button>
-      <button type="button" role="tab" id="tab-coverage" data-tab="coverage" aria-controls="panel">覆盖</button>
-      <button type="button" role="tab" id="tab-tasks" data-tab="tasks" aria-controls="panel">任务</button>
+  <section class="pane pane-right" aria-label="工作区" data-t-aria="工作区">
+    <div id="tabs" class="tabs" role="tablist" aria-label="视图" data-t-aria="视图">
+      <button type="button" role="tab" id="tab-conclusion" data-tab="conclusion" aria-controls="panel" data-t="结论">结论</button>
+      <button type="button" role="tab" id="tab-list" data-tab="list" aria-controls="panel" data-t="清单">清单</button>
+      <button type="button" role="tab" id="tab-evidence" data-tab="evidence" aria-controls="panel" data-t="证据">证据</button>
+      <button type="button" role="tab" id="tab-profile" data-tab="profile" aria-controls="panel" data-t="档案">档案</button>
+      <button type="button" role="tab" id="tab-coverage" data-tab="coverage" aria-controls="panel" data-t="覆盖">覆盖</button>
+      <button type="button" role="tab" id="tab-tasks" data-tab="tasks" aria-controls="panel" data-t="任务">任务</button>
     </div>
     <div id="panel" class="panel" role="tabpanel" tabindex="-1"></div>
   </section>

@@ -6,14 +6,84 @@
 
 const $ = (id) => document.getElementById(id);
 
+// -- language -----------------------------------------------------------------------------------
+/* The page's words are written in Chinese and looked up in static/i18n.json for English and Spanish
+ * (gettext style: the Chinese is the key, so a missing entry still shows something readable).
+ * {name} in a key is a placeholder; an entry may be {one, other}, chosen by the n placeholder. */
+const LANGS = [['zh', '中文'], ['en', 'English'], ['es', 'Español']];
+const LANG_KEY = 'code-analyzer.lang';
+let LANG = 'zh';
+let CATALOG = {};
+
+function pickLang() {
+  try {
+    const saved = localStorage.getItem(LANG_KEY);
+    if (LANGS.some(([code]) => code === saved)) return saved;
+  } catch (e) { /* storage unavailable: fall back to the browser's languages */ }
+  for (const tag of navigator.languages || [navigator.language || '']) {
+    const code = String(tag).slice(0, 2).toLowerCase();
+    if (LANGS.some(([c]) => c === code)) return code;
+  }
+  return 'zh';
+}
+
+async function loadLang() {
+  LANG = pickLang();
+  document.documentElement.lang = { zh: 'zh-CN', en: 'en', es: 'es' }[LANG];
+  if (LANG === 'zh') return;
+  try {
+    const res = await fetch('static/i18n.json', { credentials: 'same-origin' });
+    CATALOG = (await res.json())[LANG] || {};
+  } catch (e) {
+    CATALOG = {};  // the page still works, in Chinese
+  }
+}
+
+function t(key, vars) {
+  let text = LANG === 'zh' ? key : (CATALOG[key] === undefined ? key : CATALOG[key]);
+  if (text && typeof text === 'object') text = vars && vars.n === 1 ? text.one : text.other;
+  if (!vars) return text;
+  return text.replace(/\{(\w+)\}/g, (all, name) => (vars[name] === undefined ? all : String(vars[name])));
+}
+
+/** The URL with the page's language on it: the server words its answers (conclusion, timeline) in it. */
+function withLang(url) {
+  return `${url}${url.includes('?') ? '&' : '?'}lang=${LANG}`;
+}
+
+function setLang(code) {
+  try { localStorage.setItem(LANG_KEY, code); } catch (e) { /* the choice lasts this page only */ }
+  window.location.reload();
+}
+
+/** Tables of words, written in Chinese below: translated once the catalogue is in. */
+function localizeTables() {
+  for (const table of [LEVEL_TEXT, SFR_BASIS, STATUS, PARTS, PROFILE_STATUS, CONF, BLOCK_KIND, JOB_KIND, VERDICT,
+    DEPTH, JOB_STATUS, WHY, ROLES, LEVEL_ZH, PART_ZH]) {
+    for (const key of Object.keys(table)) table[key] = t(table[key]);
+  }
+  for (const key of Object.keys(BASIS)) BASIS[key] = BASIS[key].map((text) => t(text));
+}
+
+/** index.html is written in Chinese: data-t (text), data-t-aria, data-t-placeholder carry the key. */
+function localizeStatic() {
+  for (const el of document.querySelectorAll('[data-t]')) el.textContent = t(el.dataset.t);
+  for (const el of document.querySelectorAll('[data-t-aria]')) el.setAttribute('aria-label', t(el.dataset.tAria));
+  for (const el of document.querySelectorAll('[data-t-placeholder]')) el.placeholder = t(el.dataset.tPlaceholder);
+  const pick = $('lang');
+  for (const [code, name] of LANGS) pick.appendChild(h('option', { value: code }, name));
+  pick.value = LANG;
+  pick.addEventListener('change', () => setLang(pick.value));
+}
+
 // -- vocabulary -------------------------------------------------------------------------------
 const LEVEL_TEXT = { error: 'Error', warning: 'Warning', style: 'Style', information: 'Information', unmapped: '未分级' };
 const BASIS = {
-  'native-exact': ['原生', '依据：工具原生等级，精确映射'],
-  'evaluator-rule': ['规则', '依据：评估员确认的分级规则'],
-  analyst: ['人工', '依据：分析员采纳'],
-  proposed: ['建议', '依据：建议规则，未生效，需人工核实'],
-  'ai-proposed': ['AI', '依据：AI 建议，未生效'],
+  'native-exact': ['原生', '工具原生等级，精确映射'],
+  'evaluator-rule': ['规则', '评估员确认的分级规则'],
+  analyst: ['人工', '分析员采纳'],
+  proposed: ['建议', '建议规则，未生效，需人工核实'],
+  'ai-proposed': ['AI', 'AI 建议，未生效'],
 };
 const SFR_BASIS = {
   family: '缺陷族直接相关（强）', tsfi: 'TSFI 可达（强）', analyst: '分析员指定（强）', 'ai-confirmed': 'AI 已确认（强）',
@@ -85,6 +155,7 @@ const S = {
 // -- plumbing -----------------------------------------------------------------------------------
 async function api(path, opts = {}) {
   const init = { method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' } };
+  path = withLang(path);
   if (opts.raw !== undefined) {
     Object.assign(init, { method: 'POST', body: opts.raw });
     Object.assign(init.headers, { 'Content-Type': 'application/octet-stream' }, opts.headers);
@@ -96,11 +167,11 @@ async function api(path, opts = {}) {
   try {
     res = await fetch(path, init);
   } catch (e) {
-    throw apiError(0, '无法连接 code-analyzer 服务，请确认它仍在运行。');
+    throw apiError(0, t('无法连接 code-analyzer 服务，请确认它仍在运行。'));
   }
   let data = null;
   try { data = await res.json(); } catch (e) { data = null; }
-  if (!res.ok) throw apiError(res.status, (data && data.error) || `请求失败（HTTP ${res.status}）`);
+  if (!res.ok) throw apiError(res.status, (data && data.error) || t('请求失败（HTTP {status}）', { status: res.status }));
   return data;
 }
 
@@ -170,7 +241,7 @@ function toast(message, kind = 'error') {
   const box = $('toasts');
   const item = h('div', { class: `toast ${kind}`, role: kind === 'error' ? 'alert' : 'status' },
     h('span', { class: 'toast-text' }, message));
-  item.appendChild(button('×', () => item.remove(), 'toast-close', { 'aria-label': '关闭提示' }));
+  item.appendChild(button('×', () => item.remove(), 'toast-close', { 'aria-label': t('关闭提示') }));
   box.appendChild(item);
   while (box.children.length > 3) box.firstElementChild.remove();
   if (kind !== 'error') setTimeout(() => item.remove(), 4000);
@@ -197,8 +268,8 @@ function fmtTime(at) {
 function fmtElapsed(seconds) {
   const s = Math.max(0, Math.round(Number(seconds) || 0));
   const m = Math.floor(s / 60);
-  if (m >= 60) return `${Math.floor(m / 60)} 小时 ${m % 60} 分`;
-  return m ? `${m} 分 ${s % 60} 秒` : `${s} 秒`;
+  if (m >= 60) return t('{h} 小时 {m} 分', { h: Math.floor(m / 60), m: m % 60 });
+  return m ? t('{m} 分 {s} 秒', { m, s: s % 60 }) : t('{s} 秒', { s });
 }
 
 function levelLabel(level) {
@@ -212,16 +283,16 @@ const levelChip = (level) =>
 
 function basisMark(basis) {
   const b = BASIS[basis];
-  return b ? h('span', { class: 'basis', title: b[1] }, b[0]) : null;
+  return b ? h('span', { class: 'basis', title: t('依据：{text}', { text: b[1] }) }, b[0]) : null;
 }
 
 function levelCell(r) {
   return [levelChip(r.level), basisMark(r.level_basis),
-    r.level === 'unmapped' && r.proposed_level ? h('span', { class: 'proposed' }, `建议: ${levelLabel(r.proposed_level)}`) : null];
+    r.level === 'unmapped' && r.proposed_level ? h('span', { class: 'proposed' }, t('建议: {level}', { level: levelLabel(r.proposed_level) })) : null];
 }
 
 const verdictChip = (verdict) => (verdict
-  ? h('span', { class: `vd vd-${String(verdict).toLowerCase()}`, title: 'AI 意见（建议，不移除条目）' }, VERDICT[verdict] || verdict)
+  ? h('span', { class: `vd vd-${String(verdict).toLowerCase()}`, title: t('AI 意见（建议，不移除条目）') }, VERDICT[verdict] || verdict)
   : h('span', { class: 'faint' }, '—'));
 
 function sfrTags(list, max = 2) {
@@ -230,12 +301,12 @@ function sfrTags(list, max = 2) {
     class: STRONG_SFR.has(s.basis) ? 'sfr' : 'sfr weak', title: `${s.id} · ${SFR_BASIS[s.basis] || s.basis}`,
   }, s.id));
   if (items.length > max) {
-    tags.push(h('span', { class: 'faint small', title: items.slice(max).map((s) => s.id).join('、') }, `+${items.length - max}`));
+    tags.push(h('span', { class: 'faint small', title: items.slice(max).map((s) => s.id).join(t('、')) }, `+${items.length - max}`));
   }
   return tags.length ? tags : h('span', { class: 'faint' }, '—');
 }
 
-const toolsText = (tools) => (Array.isArray(tools) ? tools : String(tools || '').split(',')).filter(Boolean).join('、');
+const toolsText = (tools) => (Array.isArray(tools) ? tools : String(tools || '').split(',')).filter(Boolean).join(t('、'));
 const pathText = (r) => `${r.path}:${r.line_start}`;
 const pathCell = (text) => h('td', { class: 'cell-path', title: text }, h('bdi', null, text));
 const whenEnter = (fn) => (ev) => { if (ev.key === 'Enter' && ev.target === ev.currentTarget) fn(); };
@@ -255,13 +326,13 @@ async function showPicker(auto = false) {
   fill($('eval-head'));
   fill($('badges'));
   fill($('stages'));
-  document.title = 'code-analyzer · 评估';
+  document.title = t('code-analyzer · 评估');
   const picker = $('picker');
   try {
     S.app = await api('api/state');
   } catch (e) {
     picker.hidden = false;
-    fill(picker, h('div', { class: 'empty' }, h('p', null, '无法载入评估列表：'), h('p', { class: 'error-box' }, e.message)));
+    fill(picker, h('div', { class: 'empty' }, h('p', null, t('无法载入评估列表：')), h('p', { class: 'error-box' }, e.message)));
     return;
   }
   const last = auto ? recall() : null;
@@ -281,45 +352,46 @@ function renderPicker(picker) {
   h('td', null, h('div', null, e.name), h('div', { class: 'small muted' }, CONF[e.confidentiality] || e.confidentiality, ' · ', fmtTime(e.created_at))),
   pathCell(e.source),
   h('td', null, e.profile.name, ' ', h('span', { class: `badge ${e.profile.status}` }, PROFILE_STATUS[e.profile.status] || e.profile.status)),
-  h('td', { class: 'nowrap small' }, e.counts ? `主分区 ${e.counts.partition_main} · 未分级 ${e.counts.partition_unmapped}` : '尚未跑工具',
-    e.running_job ? h('div', { class: 'muted' }, `${JOB_KIND[e.running_job.kind] || e.running_job.kind} 运行中`) : null)));
+  h('td', { class: 'nowrap small' }, e.counts ? t('主分区 {main} · 未分级 {unmapped}', { main: e.counts.partition_main, unmapped: e.counts.partition_unmapped }) : t('尚未跑工具'),
+    e.running_job ? h('div', { class: 'muted' }, t('{kind} 运行中', { kind: JOB_KIND[e.running_job.kind] || e.running_job.kind })) : null)));
   const list = evs.length
     ? h('div', { class: 'table-wrap' }, h('table', { class: 'grid' },
-      h('thead', null, h('tr', null, ['评估', '源码', '档案', '清单'].map((t) => h('th', { scope: 'col' }, t)))),
+      h('thead', null, h('tr', null, ['评估', '源码', '档案', '清单'].map((c) => h('th', { scope: 'col' }, t(c))))),
       h('tbody', null, rows)))
-    : h('p', { class: 'empty' }, '还没有评估。用右侧的表单新建一个。');
+    : h('p', { class: 'empty' }, t('还没有评估。用右侧的表单新建一个。'));
   const settings = S.app.settings || {};
   fill(picker, h('div', { class: 'picker-inner' },
-    h('div', { class: 'card' }, h('h3', null, '打开评估'), list),
-    h('div', { class: 'card' }, h('h3', null, '新建评估'), newEvalForm(),
-      h('p', { class: 'settings' }, `本地模型 ${settings.model_name || '—'} · ${settings.local_model || '—'}`, h('br'),
-        `数据目录 ${settings.data_root || '—'}`))));
+    h('div', { class: 'card' }, h('h3', null, t('打开评估')), list),
+    h('div', { class: 'card' }, h('h3', null, t('新建评估')), newEvalForm(),
+      h('p', { class: 'settings' }, t('本地模型 {name} · {url}', { name: settings.model_name || '—', url: settings.local_model || '—' }), h('br'),
+        t('数据目录 {dir}', { dir: settings.data_root || '—' })))));
 }
 
 function newEvalForm() {
-  const archive = h('input', { type: 'file', accept: '.zip,.tar,.tgz,.tar.gz,.tbz2,.tar.bz2,.txz,.tar.xz', 'aria-label': '选择压缩包' });
-  const folder = h('input', { type: 'file', webkitdirectory: '', multiple: true, 'aria-label': '选择文件夹' });
-  const chosen = h('div', { class: 'small muted' }, '还没有选择源码');
+  const archive = h('input', { type: 'file', accept: '.zip,.tar,.tgz,.tar.gz,.tbz2,.tar.bz2,.txz,.tar.xz', 'aria-label': t('选择压缩包') });
+  const folder = h('input', { type: 'file', webkitdirectory: '', multiple: true, 'aria-label': t('选择文件夹') });
+  const chosen = h('div', { class: 'small muted' }, t('还没有选择源码'));
   const status = h('div', { class: 'small', role: 'status', 'aria-live': 'polite' });
-  const submit = h('button', { class: 'btn primary', type: 'submit' }, '上传并创建');
+  const submit = h('button', { class: 'btn primary', type: 'submit' }, t('上传并创建'));
   // One of the two pickers is the source; choosing in one clears the other.
   archive.addEventListener('change', () => {
     folder.value = '';
     const f = archive.files[0];
-    chosen.textContent = f ? `压缩包 ${f.name} · ${fmtBytes(f.size)}` : '还没有选择源码';
+    chosen.textContent = f ? t('压缩包 {name} · {size}', { name: f.name, size: fmtBytes(f.size) }) : t('还没有选择源码');
   });
   folder.addEventListener('change', () => {
     archive.value = '';
     const packed = folderFiles(folder.files);
     chosen.textContent = packed.files.length
-      ? `文件夹 ${packed.root} · ${packed.files.length} 个文件 · ${fmtBytes(packed.bytes)}${packed.dropped ? `（不含 .git 的 ${packed.dropped} 个文件）` : ''}`
-      : '还没有选择源码';
+      ? t('文件夹 {root} · {n} 个文件 · {size}', { root: packed.root, n: packed.files.length, size: fmtBytes(packed.bytes) })
+        + (packed.dropped ? t('（不含 .git 的 {n} 个文件）', { n: packed.dropped }) : '')
+      : t('还没有选择源码');
   });
   const radio = (value, text) => h('label', { class: 'check' },
     h('input', { type: 'radio', name: 'confidentiality', value, checked: value === 'client' }), text);
   const profiles = S.app.builtin_profiles || [];
   const profile = selectEl(profiles.map((p) => [p, p]), profiles.includes('generic-sesip') ? 'generic-sesip' : profiles[0] || '', () => {});
-  const carry = selectEl([['', '默认（新的构建上下文）'], ...(S.app.evaluations || []).map((e) => [e.id, `沿用 ${e.name}（路径改到新源码树）`])], '', () => {});
+  const carry = selectEl([['', t('默认（新的构建上下文）')], ...(S.app.evaluations || []).map((e) => [e.id, t('沿用 {name}（路径改到新源码树）', { name: e.name })])], '', () => {});
   const form = h('form', { class: 'stack', on: { submit: async (ev) => {
     ev.preventDefault();
     let body;
@@ -329,22 +401,22 @@ function newEvalForm() {
       name = body.name;
     } else if (folder.files.length) {
       const packed = folderFiles(folder.files);
-      if (!packed.files.length) { toast('这个文件夹里没有可上传的文件。'); return; }
+      if (!packed.files.length) { toast(t('这个文件夹里没有可上传的文件。')); return; }
       body = tarBlob(packed.files);
       name = `${packed.root}.tar`;
     } else {
-      toast('请先选择一个压缩包或一个文件夹。');
+      toast(t('请先选择一个压缩包或一个文件夹。'));
       return;
     }
     const limit = (S.app.settings || {}).max_upload || 0;
-    if (limit && body.size > limit) { toast(`源码超过 ${fmtBytes(limit)} 上限，请去掉构建产物后再试。`); return; }
+    if (limit && body.size > limit) { toast(t('源码超过 {limit} 上限，请去掉构建产物后再试。', { limit: fmtBytes(limit) })); return; }
     const confidentiality = form.querySelector('input[name="confidentiality"]:checked').value;
     const q = new URLSearchParams({ confidentiality, profile: profile.value });
     if (carry.value) q.set('buildctx_from', carry.value);
     submit.disabled = true;
     try {
-      const res = await sendUpload(`api/evaluations/upload?${q}`, body, name, (text) => { status.textContent = text; });
-      toast(`已创建 ${res.id}：${res.files} 个文件`, 'info');
+      const res = await sendUpload(withLang(`api/evaluations/upload?${q}`), body, name, (text) => { status.textContent = text; });
+      toast(t('已创建 {id}：{n} 个文件', { id: res.id, n: res.files }), 'info');
       openEval(res.id);
     } catch (e) {
       status.textContent = '';
@@ -353,16 +425,16 @@ function newEvalForm() {
       submit.disabled = false;
     }
   } } },
-  h('div', { class: 'field' }, '源码：选一个压缩包（.zip / .tar.gz 等），或者直接选整个文件夹',
-    h('label', { class: 'field' }, '压缩包', archive),
-    h('label', { class: 'field' }, '或文件夹', folder),
+  h('div', { class: 'field' }, t('源码：选一个压缩包（.zip / .tar.gz 等），或者直接选整个文件夹'),
+    h('label', { class: 'field' }, t('压缩包'), archive),
+    h('label', { class: 'field' }, t('或文件夹'), folder),
     chosen),
-  h('div', { class: 'field', role: 'radiogroup', 'aria-label': '机密性' }, '机密性',
+  h('div', { class: 'field', role: 'radiogroup', 'aria-label': t('机密性') }, t('机密性'),
     h('div', { class: 'row center' }, radio('client', CONF.client), radio('public', CONF.public))),
-  h('details', null, h('summary', { class: 'small muted' }, '高级选项（一般不用改）'),
-    h('label', { class: 'field' }, '档案（内置，之后可在「档案」页更换或上传）', profile),
-    h('label', { class: 'field' }, '构建上下文（复评时沿用上一版本的，省去重新补丁）', carry)),
-  h('p', { class: 'small muted' }, '上传后会自动跑工具并让 AI 通读代码，完成后给出一页结论。'),
+  h('details', null, h('summary', { class: 'small muted' }, t('高级选项（一般不用改）')),
+    h('label', { class: 'field' }, t('档案（内置，之后可在「档案」页更换或上传）'), profile),
+    h('label', { class: 'field' }, t('构建上下文（复评时沿用上一版本的，省去重新补丁）'), carry)),
+  h('p', { class: 'small muted' }, t('上传后会自动跑工具并让 AI 通读代码，完成后给出一页结论。')),
   h('div', null, submit), status);
   return form;
 }
@@ -447,17 +519,17 @@ function sendUpload(path, body, filename, onStatus) {
     xhr.setRequestHeader('X-Filename', encodeURIComponent(filename));
     xhr.setRequestHeader('Accept', 'application/json');
     xhr.upload.onprogress = (e) => {
-      if (e.lengthComputable) onStatus(`上传中 ${Math.floor((e.loaded / e.total) * 100)}%（${fmtBytes(e.loaded)} / ${fmtBytes(e.total)}）`);
+      if (e.lengthComputable) onStatus(t('上传中 {pct}%（{done} / {total}）', { pct: Math.floor((e.loaded / e.total) * 100), done: fmtBytes(e.loaded), total: fmtBytes(e.total) }));
     };
-    xhr.upload.onload = () => onStatus('上传完成，服务器正在解包…');
-    xhr.onerror = () => reject(apiError(0, '上传中断：连接断开了，请确认服务仍在运行后重试。'));
+    xhr.upload.onload = () => onStatus(t('上传完成，服务器正在解包…'));
+    xhr.onerror = () => reject(apiError(0, t('上传中断：连接断开了，请确认服务仍在运行后重试。')));
     xhr.onload = () => {
       let data = null;
       try { data = JSON.parse(xhr.responseText); } catch (e) { data = null; }
       if (xhr.status >= 200 && xhr.status < 300 && data) resolve(data);
-      else reject(apiError(xhr.status, (data && data.error) || `上传失败（HTTP ${xhr.status}）`));
+      else reject(apiError(xhr.status, (data && data.error) || t('上传失败（HTTP {status}）', { status: xhr.status })));
     };
-    onStatus('开始上传…');
+    onStatus(t('开始上传…'));
     xhr.send(body);
   });
 }
@@ -506,10 +578,10 @@ function panelBusy() {
 function reviewStage(jobs) {
   const running = jobs.some((j) => j.status === 'running' && j.kind === 'review');
   const r = S.ev.review || { verified: 0, listed: 0 };
-  const li = (cls, state) => h('li', { class: cls }, h('span', { class: 'stage-name' }, 'AI 审查'), h('span', { class: 'stage-state' }, state));
-  if (running) return li('running', '运行中');
-  if (r.verified) return li(r.verified >= r.listed ? 'done' : 'current', `已核实 ${r.verified}/${r.listed}`);
-  return li(S.ev.triage ? 'current' : '', '未开始');
+  const li = (cls, state) => h('li', { class: cls }, h('span', { class: 'stage-name' }, t('AI 审查')), h('span', { class: 'stage-state' }, state));
+  if (running) return li('running', t('运行中'));
+  if (r.verified) return li(r.verified >= r.listed ? 'done' : 'current', t('已核实 {done}/{total}', { done: r.verified, total: r.listed }));
+  return li(S.ev.triage ? 'current' : '', t('未开始'));
 }
 
 function renderTop() {
@@ -519,18 +591,18 @@ function renderTop() {
     h('span', { class: 'eval-source', title: e.source }, h('bdi', null, e.source)));
   const settings = (S.app && S.app.settings) || {};
   fill($('badges'),
-    h('span', { class: `badge ${p.status}`, title: `sha256 ${p.sha256}` }, `档案 ${p.name} · ${PROFILE_STATUS[p.status] || p.status}`),
+    h('span', { class: `badge ${p.status}`, title: `sha256 ${p.sha256}` }, t('档案 {name} · {status}', { name: p.name, status: PROFILE_STATUS[p.status] || p.status })),
     h('span', { class: `badge ${e.confidentiality === 'client' ? 'client' : 'public'}` }, CONF[e.confidentiality] || e.confidentiality),
-    settings.model_name ? h('span', { class: 'badge model', title: settings.local_model }, `本地 GPU · ${settings.model_name}`) : null);
+    settings.model_name ? h('span', { class: 'badge model', title: settings.local_model }, t('本地 GPU · {name}', { name: settings.model_name })) : null);
   const running = jobs.find((j) => j.status === 'running');
   const tools = running && running.kind === 'static';
   const stage = (name, cls, state) => h('li', { class: cls }, h('span', { class: 'stage-name' }, name),
     state ? h('span', { class: 'stage-state' }, state) : null);
   fill($('stages'),
-    stage('档案', p.status === 'confirmed' ? 'done' : 'current', PROFILE_STATUS[p.status] || p.status),
-    stage('工具', tools ? 'running' : triage ? 'done' : '', tools ? '运行中' : triage ? '' : '未运行'),
+    stage(t('档案'), p.status === 'confirmed' ? 'done' : 'current', PROFILE_STATUS[p.status] || p.status),
+    stage(t('工具'), tools ? 'running' : triage ? 'done' : '', tools ? t('运行中') : triage ? '' : t('未运行')),
     reviewStage(jobs),
-    stage('清单', triage ? 'done' : '', triage ? `${triage.listed} 条` : '—'));
+    stage(t('清单'), triage ? 'done' : '', triage ? t('{n} 条', { n: triage.listed }) : '—'));
   $('tab-tasks').classList.toggle('busy', Boolean(running));
 }
 
@@ -560,16 +632,16 @@ function blockItem(b) {
   const kind = BLOCK_KIND[b.kind] ? b.kind : 'event';
   const refs = b.refs || {};
   const links = [];
-  if (typeof refs.pv === 'string') links.push(button(`查看 ${refs.pv}`, () => openPv(refs.pv), 'btn small ghost'));
+  if (typeof refs.pv === 'string') links.push(button(t('查看 {pv}', { pv: refs.pv }), () => openPv(refs.pv), 'btn small ghost'));
   const card = refs.card && typeof refs.card === 'object' ? refs.card : null;
-  if (refs.call || refs.job || (card && card.kind === 'job')) links.push(button('查看任务', () => setTab('tasks'), 'btn small ghost'));
-  if (refs.export || (card && card.kind === 'export')) links.push(button('查看导出', () => { S.exportOpen = true; setTab('list'); }, 'btn small ghost'));
-  if (card && card.kind === 'profile') links.push(button('查看档案', () => setTab('profile'), 'btn small ghost'));
+  if (refs.call || refs.job || (card && card.kind === 'job')) links.push(button(t('查看任务'), () => setTab('tasks'), 'btn small ghost'));
+  if (refs.export || (card && card.kind === 'export')) links.push(button(t('查看导出'), () => { S.exportOpen = true; setTab('list'); }, 'btn small ghost'));
+  if (card && card.kind === 'profile') links.push(button(t('查看档案'), () => setTab('profile'), 'btn small ghost'));
   let body = null;
   if (kind === 'agent') body = agentText(b.detail || '');
-  else if (kind === 'tool') body = b.detail ? h('details', { class: 'tool-result' }, h('summary', null, '工具结果'), h('pre', null, b.detail)) : null;
+  else if (kind === 'tool') body = b.detail ? h('details', { class: 'tool-result' }, h('summary', null, t('工具结果')), h('pre', null, b.detail)) : null;
   else if (b.detail) body = h('div', { class: 'block-detail' }, b.detail);
-  const meta = [refs.calls ? `调用 ${refs.calls}` : '', typeof refs.meta === 'string' ? refs.meta : ''].filter(Boolean).join(' · ');
+  const meta = [refs.calls ? t('调用 {calls}', { calls: refs.calls }) : '', typeof refs.meta === 'string' ? refs.meta : ''].filter(Boolean).join(' · ');
   if (kind === 'status' && typeof refs.approval === 'string') closeApproval(refs.approval, b.title);
   return h('li', { class: `block k-${kind}` },
     h('div', { class: 'block-head' },
@@ -612,12 +684,12 @@ function approvalActions(b) {
   const box = h('div', { class: 'approval' },
     args ? h('pre', { class: 'approval-args' }, `${refs.tool || ''} ${args}`) : null);
   if (!pending) {
-    box.appendChild(h('div', { class: 'approval-state faint' }, '已处理或已失效'));
+    box.appendChild(h('div', { class: 'approval-state faint' }, t('已处理或已失效')));
     return box;
   }
   const actions = h('div', { class: 'approval-actions' },
-    button('批准', () => decide(pending, 'approve', actions), 'btn small primary'),
-    button('拒绝', () => decide(pending, 'reject', actions), 'btn small'),
+    button(t('批准'), () => decide(pending, 'approve', actions), 'btn small primary'),
+    button(t('拒绝'), () => decide(pending, 'reject', actions), 'btn small'),
     h('span', { class: 'faint', 'data-expires': String(pending.expires_at) }, expiresText(pending.expires_at)));
   S.approvalEls.set(id, actions);
   box.appendChild(actions);
@@ -635,7 +707,7 @@ function pendingFromBlock(b) {
 
 function expiresText(epoch) {
   const left = Number(epoch) - Date.now() / 1000;
-  return left > 0 ? `${fmtElapsed(left)}后失效` : '已失效';
+  return left > 0 ? t('{time}后失效', { time: fmtElapsed(left) }) : t('已失效');
 }
 
 async function decide(card, decision, actions) {
@@ -646,7 +718,7 @@ async function decide(card, decision, actions) {
     for (const el of actions.querySelectorAll('button')) el.disabled = false;
     return;
   }
-  closeApproval(card.approval_id, decision === 'approve' ? '已批准' : '已拒绝');
+  closeApproval(card.approval_id, t(decision === 'approve' ? '已批准' : '已拒绝'));
   if (out.card && out.card.kind === 'export') { S.exportResult = out.card.export; S.exportOpen = true; }
   if (out.result) toast(String(out.result), 'info');
 }
@@ -667,8 +739,9 @@ function renderComposer() {
   input.disabled = !agent.available;
   send.disabled = !agent.available;
   input.placeholder = agent.available
-    ? (S.busy ? 'agent 正在回答；现在发送会排队到本回合之后' : `和 agent 说话（${agent.model || '本地模型'}）。Enter 发送，Shift+Enter 换行`)
-    : (agent.reason || '模型通道不可用；每一步都可以用按钮完成。');
+    ? (S.busy ? t('agent 正在回答；现在发送会排队到本回合之后')
+      : t('和 agent 说话（{model}）。Enter 发送，Shift+Enter 换行', { model: agent.model || t('本地模型') }))
+    : (agent.reason || t('模型通道不可用；每一步都可以用按钮完成。'));
   $('composer-stop').hidden = !S.busy;
 }
 
@@ -722,7 +795,7 @@ function onDelta(d) {
     const note = h('div', { class: 'block-detail faint' }, '');
     const el = h('li', { class: 'block k-agent live' },
       h('div', { class: 'block-head' }, h('span', { class: 'block-kind' }, 'agent'),
-        h('span', { class: 'block-title' }, ''), h('span', { class: 'block-at' }, '回答中…')),
+        h('span', { class: 'block-title' }, ''), h('span', { class: 'block-at' }, t('回答中…'))),
       textEl, note);
     S.live = { el, textEl, note, text: '' };
     $('timeline').appendChild(el);
@@ -731,9 +804,9 @@ function onDelta(d) {
     S.live.text += d.text || '';
     S.live.textEl.textContent = S.live.text;
   } else if (d.kind === 'reasoning') {
-    S.live.note.textContent = '思考中…';
+    S.live.note.textContent = t('思考中…');
   } else if (d.kind === 'tool') {
-    S.live.note.textContent = `准备调用 ${d.text || '工具'}…`;
+    S.live.note.textContent = t('准备调用 {tool}…', { tool: d.text || t('工具') });
   }
   const box = $('timeline');
   if (box.scrollHeight - box.scrollTop - box.clientHeight < 120) box.scrollTop = box.scrollHeight;
@@ -747,7 +820,7 @@ function clearLive() {
 // -- live updates -------------------------------------------------------------------------------
 function openStream() {
   const last = Math.max(0, ...S.ev.blocks.map((b) => Number(b.id) || 0));
-  const es = new EventSource(ep(`/stream?after=${last}`));
+  const es = new EventSource(withLang(ep(`/stream?after=${last}`)));
   S.stream = es;
   const parse = (ev) => { try { return JSON.parse(ev.data); } catch (e) { return null; } };
   es.addEventListener('block', (ev) => {
@@ -766,16 +839,16 @@ function openStream() {
     if (job && S.stream === es) upsertJob(job);
   });
   es.addEventListener('triage', (ev) => {
-    const t = parse(ev);
-    if (!t || !S.ev || S.stream !== es) return;
-    S.ev.triage = Object.keys(t).length ? t : null;
+    const tri = parse(ev);
+    if (!tri || !S.ev || S.stream !== es) return;
+    S.ev.triage = Object.keys(tri).length ? tri : null;
     renderTop();
     if (S.tab === 'coverage') renderTab();
     else if (S.tab === 'list') refreshList();
     else if (S.tab === 'conclusion') loadConclusion();
   });
   es.addEventListener('error', () => {
-    if (es.readyState === EventSource.CLOSED && S.stream === es) toast('实时连接已断开；刷新页面可重新连接。');
+    if (es.readyState === EventSource.CLOSED && S.stream === es) toast(t('实时连接已断开；刷新页面可重新连接。'));
   });
 }
 
@@ -794,7 +867,7 @@ function upsertJob(job) {
   renderJobs();
   if (S.tab === 'conclusion') conclusionProgress();
   if (was === 'running' && job.status !== 'running') {
-    const text = `${JOB_KIND[job.kind] || job.kind} ${job.id}：${JOB_STATUS[job.status] || job.status}`;
+    const text = t('{kind} {id}：{status}', { kind: JOB_KIND[job.kind] || job.kind, id: job.id, status: JOB_STATUS[job.status] || job.status });
     toast(job.status === 'failed' ? `${text}${job.error ? ` — ${job.error}` : ''}` : text, job.status === 'failed' ? 'error' : 'info');
     loadEval();
   }
@@ -828,8 +901,8 @@ function tabKeys(ev) {
   $(`tab-${S.tab}`).focus();
 }
 
-const noList = (message) => h('div', { class: 'empty' }, h('p', null, '还没有清单。'),
-  h('p', { class: 'small' }, message), button('去跑工具', () => setTab('tasks'), 'btn primary'));
+const noList = (message) => h('div', { class: 'empty' }, h('p', null, t('还没有清单。')),
+  h('p', { class: 'small' }, message), button(t('去跑工具'), () => setTab('tasks'), 'btn primary'));
 
 // -- 结论 ---------------------------------------------------------------------------------------
 const LEVEL_ZH = { high: '高', medium: '中', unrated: '待定级', low: '低' };
@@ -838,7 +911,7 @@ const runningJob = () => (S.ev ? S.ev.jobs.find((j) => j.status === 'running') :
 
 function renderConclusion(panel) {
   const progress = h('div', { id: 'concl-progress' });
-  const body = h('div', { id: 'concl-body', class: 'concl' }, S.conclusion ? null : h('p', { class: 'empty' }, '正在载入结论…'));
+  const body = h('div', { id: 'concl-body', class: 'concl' }, S.conclusion ? null : h('p', { class: 'empty' }, t('正在载入结论…')));
   fill(panel, progress, body);
   conclusionProgress();
   if (S.conclusion) drawConclusion();
@@ -853,23 +926,26 @@ function conclusionProgress() {
   if (!job) { fill(box); return; }
   const last = job.progress && job.progress.length ? job.progress[job.progress.length - 1] : '';
   fill(box, h('div', { class: 'concl-running', role: 'status' },
-    h('b', null, `${JOB_KIND[job.kind] || job.kind}进行中`), ` · 已用 ${fmtElapsed(job.elapsed_seconds)}`,
-    h('div', { class: 'small muted' }, progressZh(last)),
-    h('div', { class: 'small muted' }, '下面的结论会随着审查推进更新；完成前“未发现风险”一栏还不完整。')));
+    h('b', null, t('{kind}进行中', { kind: JOB_KIND[job.kind] || job.kind })), t(' · 已用 {time}', { time: fmtElapsed(job.elapsed_seconds) }),
+    h('div', { class: 'small muted' }, progressText(last)),
+    h('div', { class: 'small muted' }, t('下面的结论会随着审查推进更新；完成前“未发现风险”一栏还不完整。'))));
   const now = Date.now();
   if (now - (S.concAt || 0) > 15000) loadConclusion();
 }
 
-/** The job's own log lines are English and for the record; say the same thing in a few Chinese words. */
-function progressZh(line) {
+/** The job's own log lines are English and for the record; say the same thing in a few plain words. */
+function progressText(line) {
   let m = /(\d+)\/(\d+) reviewed/.exec(line);
-  if (m) return `AI 已完成 ${m[1]} / ${m[2]} 项审查`;
+  if (m) return t('AI 已完成 {done} / {total} 项审查', { done: m[1], total: m[2] });
   m = /plan: (\d+) entries to verify, (\d+) unit look/.exec(line);
-  if (m) return `AI 审查计划：复核 ${m[1]} 条工具告警，通读 ${m[2]} 个函数单元`;
-  if (/indexing functions/.test(line)) return '正在建立函数索引';
-  if (/^list:|run finished/.test(line)) return '工具分析完成，正在整理结果';
-  if (/AI review skipped/.test(line)) return 'AI 没有运行，只有工具结果';
-  return line ? `工具正在分析（${line.slice(0, 80)}）` : '正在启动';
+  if (m) return t('AI 审查计划：复核 {t1} 条工具告警，通读 {t2} 个函数单元', { t1: m[1], t2: m[2] });
+  m = /translate: (\d+)\/(\d+) sentences/.exec(line);
+  if (m) return t('正在翻译 AI 的说明：{done} / {total} 句', { done: m[1], total: m[2] });
+  if (/^translate:/.test(line)) return t('正在翻译 AI 的说明');
+  if (/indexing functions/.test(line)) return t('正在建立函数索引');
+  if (/^list:|run finished/.test(line)) return t('工具分析完成，正在整理结果');
+  if (/AI review skipped/.test(line)) return t('AI 没有运行，只有工具结果');
+  return line ? t('工具正在分析（{line}）', { line: line.slice(0, 80) }) : t('正在启动');
 }
 
 async function loadConclusion() {
@@ -888,75 +964,98 @@ function drawConclusion() {
   if (!box || !c) return;
   if (!c.ready) {
     fill(box, runningJob()
-      ? h('p', { class: 'empty' }, '工具正在分析，稍后这里会出现结论。')
-      : h('div', { class: 'empty' }, h('p', null, '还没有审查结果。'),
-        button('开始自动审查', startQuick, 'btn primary')));
+      ? h('p', { class: 'empty' }, t('工具正在分析，稍后这里会出现结论。'))
+      : h('div', { class: 'empty' }, h('p', null, t('还没有审查结果。')),
+        button(t('开始自动审查'), startQuick, 'btn primary')));
     return;
   }
   const n = c.counts;
   const show = S.concShow;
   const more = (key, total, step) => (total > show[key]
-    ? button(`展开其余 ${total - show[key]} 条`, () => { show[key] += step; drawConclusion(); }, 'btn small ghost') : null);
+    ? button(t('展开其余 {n} 条', { n: total - show[key] }), () => { show[key] += step; drawConclusion(); }, 'btn small ghost') : null);
   const stat = (value, label, sub) => h('div', { class: 'stat' }, h('div', { class: 'stat-label' }, label),
     h('div', { class: 'stat-value' }, value, sub ? h('span', { class: 'small muted' }, ` ${sub}`) : null));
   const kv = (k, v) => (v ? [h('span', { class: 'muted' }, k), h('span', null, v)] : []);
+  // A sentence the page could not show in its own language says so (the AI wrote it in Chinese, or in English).
+  const said = (text, lang) => (text && lang ? [text, ' ', h('span', { class: 'faint small' },
+    t(lang === 'zh' ? '（中文原文）' : '（英文原文）'))] : text);
   const loc = (r) => h('span', null, h('code', null, `${r.path}:${r.line}`), r.function ? [' · ', h('code', null, `${r.function}()`)] : null);
   const risk = (r) => h('div', { class: 'concl-item' },
     h('div', null, h('span', { class: `pill lv-${r.level}` }, LEVEL_ZH[r.level] || r.level), h('b', null, r.title), ' ',
-      r.disputed ? h('span', { class: 'pill lv-unrated' }, 'AI 认为不成立 · 待人确认') : null,
-      button('明细', () => openPv(r.pv_id), 'btn small ghost')),
-    h('div', { class: 'concl-kv' }, kv('位置', loc(r)),
-      kv(r.reason_from === 'ai' ? '原因（AI）' : '原因（工具）', r.reason),
-      r.disputed ? kv('AI 意见', r.ai_opinion) : [],
-      kv('SESIP', r.sfr.join('、')), kv(r.fix_from === 'ai' ? '建议（AI）' : '建议', r.fix), kv('依据', r.basis)));
+      r.disputed ? h('span', { class: 'pill lv-unrated' }, t('AI 认为不成立 · 待人确认')) : null,
+      button(t('明细'), () => openPv(r.pv_id), 'btn small ghost')),
+    h('div', { class: 'concl-kv' }, kv(t('位置'), loc(r)),
+      kv(t(r.reason_from === 'ai' ? '原因（AI）' : '原因（工具）'), said(r.reason, r.reason_lang)),
+      r.disputed ? kv(t('AI 意见'), said(r.ai_opinion, r.ai_opinion_lang)) : [],
+      kv('SESIP', r.sfr.join(t('、'))), kv(t(r.fix_from === 'ai' ? '建议（AI）' : '建议（通用）'), said(r.fix, r.fix_lang)),
+      kv(t('依据'), r.basis)));
   const riskRows = c.risks.slice(0, show.risks).map(risk);
   const dismissed = c.dismissed.length ? h('div', { class: 'small muted' },
-    `另有 ${c.dismissed.length} 条工具告警被判为不成立（AI ${n.dismissed_by_ai}，人工 ${n.dismissed_by_analyst}），没有列在上面。 `,
-    show.dismissed ? null : button('展开', () => { show.dismissed = 1; drawConclusion(); }, 'btn small ghost'),
+    t('另有 {n} 条工具告警被判为不成立（AI {ai}，人工 {person}），没有列在上面。', { n: c.dismissed.length, ai: n.dismissed_by_ai, person: n.dismissed_by_analyst }), ' ',
+    show.dismissed ? null : button(t('展开'), () => { show.dismissed = 1; drawConclusion(); }, 'btn small ghost'),
     show.dismissed ? h('ul', null, c.dismissed.map((d) => h('li', null, h('code', null, `${d.path}:${d.line}`), ` ${d.title} — `,
-      d.dismissed_by === 'ai' ? 'AI：' : '人工：', d.reason.slice(0, 200), ' ', button('明细', () => openPv(d.pv_id), 'btn small ghost')))) : null) : null;
+      t(d.dismissed_by === 'ai' ? 'AI：' : '人工：'), d.reason.slice(0, 200), ' ', button(t('明细'), () => openPv(d.pv_id), 'btn small ghost')))) : null) : null;
 
   const listed = c.parts.filter((p) => p.state !== 'risk');
   const partRow = (p) => h('div', { class: 'concl-part' },
     h('span', null, h('span', { class: `pill st-${p.state}` }, PART_ZH[p.state]), h('code', null, p.path)),
     h('span', { class: 'small muted' }, p.state === 'clear'
-      ? `${p.tools.join(' + ')} + AI，${p.functions} 个函数全部看过`
-      : [p.functions ? `AI 看过 ${p.looked}/${p.functions} 个函数` : '', p.why].filter(Boolean).join('；')));
+      ? t('{tools} + AI，{n} 个函数全部看过', { tools: p.tools.join(' + '), n: p.functions })
+      : [p.functions ? t('AI 看过 {looked}/{n} 个函数', { looked: p.looked, n: p.functions }) : '', p.why].filter(Boolean).join(t('；'))));
   const other = c.other_files.map((o) => h('div', { class: 'concl-part' },
-    h('span', null, h('span', { class: `pill st-${o.kind === 'binary' ? 'unchecked' : 'other'}` }, o.kind === 'binary' ? '未检查' : '未分析'),
-      `${o.count} 个${o.kind === 'binary' ? '二进制文件' : '其他文件'}`, o.examples.length ? h('span', { class: 'small muted' }, `（如 ${o.examples.slice(0, 2).join('、')}）`) : null),
+    h('span', null, h('span', { class: `pill st-${o.kind === 'binary' ? 'unchecked' : 'other'}` }, t(o.kind === 'binary' ? '未检查' : '未分析')),
+      t(o.kind === 'binary' ? '{n} 个二进制文件' : '{n} 个其他文件', { n: o.count }),
+      o.examples.length ? h('span', { class: 'small muted' }, t('（如 {examples}）', { examples: o.examples.slice(0, 2).join(t('、')) })) : null),
     h('span', { class: 'small muted' }, o.why)));
-  const improve = c.improve.slice(0, show.improve).map((g) => h('div', null, `${g.count} 处${g.title}`,
-    h('span', { class: 'small muted' }, ` · ${g.files > 1 ? `分布在 ${g.files} 个文件，最多的是 ` : '在 '}`, h('code', null, g.top_file),
+  const improve = c.improve.slice(0, show.improve).map((g) => h('div', null, t('{n} 处{title}', { n: g.count, title: g.title }),
+    h('span', { class: 'small muted' }, ' · ', g.files > 1 ? t('分布在 {n} 个文件，最多的是 ', { n: g.files }) : t('在 '), h('code', null, g.top_file),
       g.fix ? ` · ${g.fix}` : '')));
 
   fill(box,
     h('p', { class: 'concl-headline' }, c.headline),
-    c.ai === 'none' && !runningJob() ? h('p', { class: 'error-box' }, 'AI 没有运行，下面只有静态工具的结果。模型可用后可以 ',
-      button('重新运行自动审查', startQuick, 'btn small')) : null,
+    c.ai === 'none' && !runningJob() ? h('p', { class: 'error-box' }, t('AI 没有运行，下面只有静态工具的结果。模型可用后可以 '),
+      button(t('重新运行自动审查'), startQuick, 'btn small')) : null,
+    translateNote(c),
     h('div', { class: 'stats' },
-      stat(n.high + n.medium + n.unrated, '有风险', [n.high ? `高 ${n.high}` : '', n.medium ? `中 ${n.medium}` : '', n.unrated ? `待定级 ${n.unrated}` : ''].filter(Boolean).join(' · ')),
-      stat(n.clear, '未发现风险', '个文件'),
-      stat(n.partial + n.tools_only + n.unchecked, '没查完或没法查', '个文件'),
-      stat(n.improve_kinds, '可以优化', `类，共 ${n.improve_items} 处`)),
-    section('有风险', [riskRows.length ? riskRows : h('p', { class: 'muted' }, '没有达到清单阈值的风险。'),
+      stat(n.high + n.medium + n.unrated, t('有风险'), [n.high ? t('高 {n}', { n: n.high }) : '', n.medium ? t('中 {n}', { n: n.medium }) : '', n.unrated ? t('待定级 {n}', { n: n.unrated }) : ''].filter(Boolean).join(' · ')),
+      stat(n.clear, t('未发现风险'), t('个文件')),
+      stat(n.partial + n.tools_only + n.unchecked, t('没查完或没法查'), t('个文件')),
+      stat(n.improve_kinds, t('可以优化'), t('类，共 {n} 处', { n: n.improve_items }))),
+    section(t('有风险'), [riskRows.length ? riskRows : h('p', { class: 'muted' }, t('没有达到清单阈值的风险。')),
       more('risks', c.risks.length, 20), dismissed]),
-    section('未发现风险', [
-      h('p', { class: 'small muted' }, '只有工具分析过、AI 把每个函数都看过、并且没有任何未决问题的文件，才算“已查”。'),
-      h('p', { class: 'small muted' }, '“已查”表示工具和 AI 都看过、没有发现问题，不等于证明没有缺陷：实测中 AI 通读会漏掉一部分缺陷。'),
+    section(t('未发现风险'), [
+      h('p', { class: 'small muted' }, t('只有工具分析过、AI 把每个函数都看过、并且没有任何未决问题的文件，才算“已查”。')),
+      h('p', { class: 'small muted' }, t('“已查”表示工具和 AI 都看过、没有发现问题，不等于证明没有缺陷：实测中 AI 通读会漏掉一部分缺陷。')),
       listed.length || other.length ? [listed.slice(0, show.parts).map(partRow), more('parts', listed.length, 40), other]
-        : h('p', { class: 'muted' }, '所有文件都有未处理的风险，见上面。')]),
-    section('可以优化', [improve.length ? improve : h('p', { class: 'muted' }, '没有低于阈值的提示。'), more('improve', c.improve.length, 20)]),
+        : h('p', { class: 'muted' }, t('所有文件都有未处理的风险，见上面。'))]),
+    section(t('可以优化'), [improve.length ? improve : h('p', { class: 'muted' }, t('没有低于阈值的提示。')), more('improve', c.improve.length, 20)]),
     h('div', { class: 'concl-foot' },
-      h('div', { class: 'small muted' }, h('b', null, '分析情况：'), c.notes.join(' ')),
+      h('div', { class: 'small muted' }, h('b', null, t('分析情况：')), c.notes.join(' ')),
       h('div', { class: 'row center' },
-        h('a', { class: 'btn', href: ep('/conclusion.md'), download: `${S.id}-conclusion.md` }, '导出结论'),
-        button('查看全部明细', () => setTab('list')))));
+        h('a', { class: 'btn', href: withLang(ep('/conclusion.md')), download: `${S.id}-conclusion${LANG === 'zh' ? '' : `-${LANG}`}.md` }, t('导出结论')),
+        button(t('查看全部明细'), () => setTab('list')))));
+}
+
+/** In English or Spanish: what the AI wrote in Chinese is translated by the local model, once, on request
+ * (or at the end of the upload's own review).  Until then those sentences show marked as Chinese. */
+function translateNote(c) {
+  const waiting = (c.untranslated || []).length;
+  if (LANG === 'zh' || !waiting) return null;
+  const job = runningJob();
+  const busy = job && job.kind === 'translate';
+  return h('p', { class: 'note' }, t('AI 写的说明有 {n} 句还是中文。', { n: waiting }), ' ',
+    busy ? h('span', { class: 'muted' }, t('正在用本地模型翻译…'))
+      : button(t('用本地模型翻译'), startTranslate, 'btn small', { disabled: Boolean(job) }));
+}
+
+async function startTranslate() {
+  const res = await act(() => post(ep('/translate'), {}));
+  if (res) { upsertJob(res.job); drawConclusion(); }
 }
 
 async function startQuick() {
   const res = await act(() => post(ep('/quick'), {}));
-  if (res) { toast('自动审查已开始', 'info'); loadEval(); }
+  if (res) { toast(t('自动审查已开始'), 'info'); loadEval(); }
 }
 
 // -- 清单 ---------------------------------------------------------------------------------------
@@ -964,21 +1063,21 @@ function renderList(panel) {
   const p = S.ev.profile;
   const f = S.filters;
   const filter = (key, label, options) => h('label', { class: 'field' }, label,
-    selectEl([['', '全部'], ...options], f[key], (v) => { f[key] = v; applyFilters(); }));
-  const path = h('input', { type: 'text', value: f.path, placeholder: '如 src/boot/*', spellcheck: 'false' });
+    selectEl([['', t('全部')], ...options], f[key], (v) => { f[key] = v; applyFilters(); }));
+  const path = h('input', { type: 'text', value: f.path, placeholder: t('如 src/boot/*'), spellcheck: 'false' });
   const exportBox = h('div', { hidden: !S.exportOpen });
   const toolbar = h('form', { class: 'toolbar filters', on: { submit: (ev) => { ev.preventDefault(); f.path = path.value.trim(); applyFilters(); } } },
-    filter('level', '等级', [...p.levels.map((l) => [l.id, l.label || l.id]), ['unmapped', LEVEL_TEXT.unmapped]]),
-    filter('module', 'TOE 模块', p.toe_modules.map((m) => [m.id, m.id])),
+    filter('level', t('等级'), [...p.levels.map((l) => [l.id, l.label || l.id]), ['unmapped', LEVEL_TEXT.unmapped]]),
+    filter('module', t('TOE 模块'), p.toe_modules.map((m) => [m.id, m.id])),
     filter('sfr', 'SFR', p.sfr.map((s) => [s.id, s.id])),
-    filter('status', '状态', Object.entries(STATUS)),
-    h('label', { class: 'field' }, '路径（glob）', path),
-    h('label', { class: 'field' }, '排序', selectEl([['priority', '优先级'], ['level', '等级'], ['path', '路径']], f.sort,
+    filter('status', t('状态'), Object.entries(STATUS)),
+    h('label', { class: 'field' }, t('路径（glob）'), path),
+    h('label', { class: 'field' }, t('排序'), selectEl([['priority', t('优先级')], ['level', t('等级')], ['path', t('路径')]], f.sort,
       (v) => { f.sort = v; applyFilters(); })),
-    h('button', { class: 'btn', type: 'submit' }, '筛选'),
-    button('清除', () => { S.filters = { ...BLANK_FILTERS }; S.pages = { main: 1, unmapped: 1 }; renderList(panel); }, 'btn ghost'),
+    h('button', { class: 'btn', type: 'submit' }, t('筛选')),
+    button(t('清除'), () => { S.filters = { ...BLANK_FILTERS }; S.pages = { main: 1, unmapped: 1 }; renderList(panel); }, 'btn ghost'),
     h('span', { class: 'spacer' }),
-    button('导出…', (ev) => {
+    button(t('导出…'), (ev) => {
       S.exportOpen = !S.exportOpen;
       exportBox.hidden = !S.exportOpen;
       ev.currentTarget.setAttribute('aria-expanded', String(S.exportOpen));
@@ -999,7 +1098,7 @@ function refreshList() {
   if (!S.listEls) return;
   if (!S.ev.triage) {  // nothing indexed yet: say so without asking the server for a 409
     const running = S.ev.jobs.some((j) => j.status === 'running');
-    fill(S.listEls.main, noList(running ? '任务正在运行，结束后清单自动出现。' : '先跑一次工具（只占 CPU），清单由工具结果生成。'));
+    fill(S.listEls.main, noList(running ? t('任务正在运行，结束后清单自动出现。') : t('先跑一次工具（只占 CPU），清单由工具结果生成。')));
     S.listEls.unmapped.hidden = true;
     return;
   }
@@ -1044,12 +1143,12 @@ function partSection(part, res, pages) {
     updateAccept();
   }
   const head = h('div', { class: 'section-head' }, h('h3', null, PARTS[part]),
-    h('span', { class: 'totals' }, `共 ${res.total} 条`, levelTotals(res.by_level)), h('span', { class: 'spacer' }), accept);
+    h('span', { class: 'totals' }, t('共 {n} 条', { n: res.total }), levelTotals(res.by_level)), h('span', { class: 'spacer' }), accept);
   if (!res.rows.length) {
-    return [head, h('p', { class: 'empty' }, res.total ? '这一页没有条目。' : unmapped ? '没有需要人工核实的条目。' : '没有符合条件的条目。')];
+    return [head, h('p', { class: 'empty' }, res.total ? t('这一页没有条目。') : unmapped ? t('没有需要人工核实的条目。') : t('没有符合条件的条目。'))];
   }
   const tbody = h('tbody', null, res.rows.map((r) => pvRow(r, unmapped)));
-  const all = unmapped ? h('input', { type: 'checkbox', 'aria-label': '全选本页有建议等级的条目', on: { change: (ev) => {
+  const all = unmapped ? h('input', { type: 'checkbox', 'aria-label': t('全选本页有建议等级的条目'), on: { change: (ev) => {
     for (const box of tbody.querySelectorAll('input[type="checkbox"]')) {
       box.checked = ev.target.checked;
       box.dispatchEvent(new Event('change'));
@@ -1058,12 +1157,12 @@ function partSection(part, res, pages) {
   const cols = ['条目', '标题', '模块', 'SFR', '等级', '位置', '引擎', 'AI', '状态', '优先级'];
   const table = h('table', { class: 'grid' },
     h('thead', null, h('tr', null, unmapped ? h('th', { scope: 'col' }, all) : null,
-      cols.map((c) => h('th', { scope: 'col', class: c === '优先级' ? 'num' : null }, c)))), tbody);
+      cols.map((c) => h('th', { scope: 'col', class: c === '优先级' ? 'num' : null }, t(c))))), tbody);
   const go = (n) => { S.pages[part] = n; loadPart(part); };
   const pager = h('div', { class: 'pager' },
-    button('‹ 上一页', () => go(res.page - 1), 'btn small', { disabled: res.page <= 1 }),
-    h('span', null, `第 ${res.page} / ${pages} 页 · 每页 ${res.page_size} 条`),
-    button('下一页 ›', () => go(res.page + 1), 'btn small', { disabled: res.page >= pages }));
+    button(t('‹ 上一页'), () => go(res.page - 1), 'btn small', { disabled: res.page <= 1 }),
+    h('span', null, t('第 {page} / {pages} 页 · 每页 {size} 条', { page: res.page, pages, size: res.page_size })),
+    button(t('下一页 ›'), () => go(res.page + 1), 'btn small', { disabled: res.page >= pages }));
   return [head, h('div', { class: 'table-wrap' }, table), pager];
 }
 
@@ -1072,12 +1171,12 @@ function pvRow(r, unmapped) {
   const tr = h('tr', { class: `clickable${S.pvId === r.pv_id ? ' selected' : ''}`, tabindex: 0, on: { click: open, keydown: whenEnter(open) } });
   const inert = { click: (ev) => ev.stopPropagation() };
   const title = h('td', { class: 'cell-title' }, h('span', { class: 'fn' }, r.function || r.path.split('/').pop()),
-    h('span', { class: 'sub' }, r.family || '—', r.members > 1 ? ` · ${r.members} 个发现` : ''));
+    h('span', { class: 'sub' }, r.family || '—', r.members > 1 ? t(' · {n} 个发现', { n: r.members }) : ''));
   const sel = selectEl(Object.entries(STATUS), r.status, (v) => openNoteRow(r, tr, sel, v),
-    { class: 'small', 'aria-label': `${r.pv_id} 状态` });
+    { class: 'small', 'aria-label': t('{pv} 状态', { pv: r.pv_id }) });
   return add(tr, [
     unmapped ? h('td', { on: inert }, r.proposed_level ? h('input', {
-      type: 'checkbox', checked: S.picked.has(r.pv_id), 'aria-label': `选择 ${r.pv_id}`,
+      type: 'checkbox', checked: S.picked.has(r.pv_id), 'aria-label': t('选择 {pv}', { pv: r.pv_id }),
       on: { change: (ev) => { if (ev.target.checked) S.picked.add(r.pv_id); else S.picked.delete(r.pv_id); updateAccept(); } },
     }) : null) : null,
     h('td', { class: 'cell-id' }, r.pv_id),
@@ -1097,7 +1196,7 @@ function pvRow(r, unmapped) {
 function openNoteRow(r, tr, sel, status) {
   const next = tr.nextElementSibling;
   if (next && next.classList.contains('note-row')) next.remove();
-  const note = h('input', { type: 'text', class: 'small', value: r.note || '', placeholder: '备注（可选）', 'aria-label': `${r.pv_id} 备注` });
+  const note = h('input', { type: 'text', class: 'small', value: r.note || '', placeholder: t('备注（可选）'), 'aria-label': t('{pv} 备注', { pv: r.pv_id }) });
   const cancel = () => { sel.value = r.status; row.remove(); sel.focus(); };
   const save = async () => {
     if (await saveStatus(r.pv_id, status, note.value.trim())) loadPart(r.partition);
@@ -1107,8 +1206,8 @@ function openNoteRow(r, tr, sel, status) {
     if (ev.key === 'Escape') cancel();
   });
   const row = h('tr', { class: 'note-row' }, h('td', { colspan: tr.children.length },
-    h('div', { class: 'row center' }, `${r.pv_id} 标为「${STATUS[status]}」`, note,
-      button('保存', save, 'btn small primary'), button('取消', cancel, 'btn small ghost'))));
+    h('div', { class: 'row center' }, t('{pv} 标为「{status}」', { pv: r.pv_id, status: STATUS[status] }), note,
+      button(t('保存'), save, 'btn small primary'), button(t('取消'), cancel, 'btn small ghost'))));
   tr.after(row);
   note.focus();
 }
@@ -1117,20 +1216,20 @@ async function saveStatus(pvId, status, note) {
   const res = await act(() => post(ep(`/pvs/${encodeURIComponent(pvId)}/status`), { status, note }));
   if (!res) return false;
   if (S.pv && S.pv.pv.pv_id === pvId) Object.assign(S.pv.pv, { status, note });
-  toast(`${pvId} 已标为「${STATUS[status]}」`, 'info');
+  toast(t('{pv} 已标为「{status}」', { pv: pvId, status: STATUS[status] }), 'info');
   return true;
 }
 
 function updateAccept() {
   if (!S.acceptBtn) return;
   S.acceptBtn.disabled = !S.picked.size;
-  S.acceptBtn.textContent = `采纳建议等级（${S.picked.size}）`;
+  S.acceptBtn.textContent = t('采纳建议等级（{n}）', { n: S.picked.size });
 }
 
 async function acceptProposed() {
   const res = await act(() => post(ep('/pvs/accept_proposed'), { pv_ids: [...S.picked] }));
   if (!res) return;
-  toast(`已采纳 ${res.accepted} 条的建议等级，已移入主分区。`, 'info');
+  toast(t('已采纳 {n} 条的建议等级，已移入主分区。', { n: res.accepted }), 'info');
   S.picked.clear();
   refreshList();
 }
@@ -1143,24 +1242,24 @@ function renderExport(box) {
     ev.preventDefault();
     const formats = [...form.querySelectorAll('input[type="checkbox"]:checked')].map((i) => i.value);
     const chosen = form.querySelector('input[name="export-variant"]:checked').value;
-    if (!formats.length) { toast('至少选一种格式。'); return; }
+    if (!formats.length) { toast(t('至少选一种格式。')); return; }
     const res = await act(() => post(ep('/export'), { variant: chosen, formats }));
     if (!res) return;
     S.exportResult = res.export;
     renderExport(box);
   } } },
-  h('div', { class: 'row center' }, h('span', { class: 'muted small' }, '版本'),
-    variant('internal', '内部版（含源码摘录）'), variant('shareable', '可分享版（扣留摘录，做泄露复验）')),
-  h('div', { class: 'row center' }, h('span', { class: 'muted small' }, '格式'), ['xlsx', 'md', 'csv'].map(format),
-    h('span', { class: 'spacer' }), h('button', { class: 'btn primary', type: 'submit' }, '生成导出')));
+  h('div', { class: 'row center' }, h('span', { class: 'muted small' }, t('版本')),
+    variant('internal', t('内部版（含源码摘录）')), variant('shareable', t('可分享版（扣留摘录，做泄露复验）'))),
+  h('div', { class: 'row center' }, h('span', { class: 'muted small' }, t('格式')), ['xlsx', 'md', 'csv'].map(format),
+    h('span', { class: 'spacer' }), h('button', { class: 'btn primary', type: 'submit' }, t('生成导出'))));
   const x = S.exportResult;
   const result = x ? h('div', { class: 'stack' },
-    h('p', null, `导出 ${x.id} · 泄露复验：`, h('span', { class: x.leak_check === 'passed' ? 'ok-text' : 'error-text' },
-      x.leak_check === 'passed' ? '通过' : String(x.leak_check))),
+    h('p', null, t('导出 {id} · 泄露复验：', { id: x.id }), h('span', { class: x.leak_check === 'passed' ? 'ok-text' : 'error-text' },
+      x.leak_check === 'passed' ? t('通过') : String(x.leak_check))),
     h('ul', { class: 'list-plain' }, x.files.map((f) => h('li', null,
       h('a', { href: ep(`/exports/${encodeURIComponent(x.id)}/${encodeURIComponent(f.name)}`), download: f.name }, f.name),
-      h('span', { class: 'muted small' }, ` · ${f.bytes} 字节 · sha256 ${short(f.sha256)}`))))) : null;
-  fill(box, section('导出清单', [form, result]));
+      h('span', { class: 'muted small' }, t(' · {n} 字节 · sha256 {sha}', { n: f.bytes, sha: short(f.sha256) })))))) : null;
+  fill(box, section(t('导出清单'), [form, result]));
 }
 
 // -- 证据 ---------------------------------------------------------------------------------------
@@ -1175,61 +1274,61 @@ async function openPv(pvId) {
 
 function renderEvidence(panel) {
   if (!S.pvId) {
-    fill(panel, h('p', { class: 'empty' }, '在「清单」中点击一个条目，这里会显示它的证据。'));
+    fill(panel, h('p', { class: 'empty' }, t('在「清单」中点击一个条目，这里会显示它的证据。')));
     return;
   }
   if (!S.pv || S.pv.pv.pv_id !== S.pvId) {
-    fill(panel, h('p', { class: 'empty' }, `正在载入 ${S.pvId}…`));
+    fill(panel, h('p', { class: 'empty' }, t('正在载入 {pv}…', { pv: S.pvId })));
     return;
   }
   const { pv, members } = S.pv;
   const fact = (label, ...value) => [h('dt', null, label), h('dd', null, value)];
   const facts = h('dl', { class: 'facts' },
-    fact('分区', PARTS[pv.partition] || pv.partition),
-    fact('等级', levelCell(pv)),
-    fact('TOE 模块', pv.module || '—'),
+    fact(t('分区'), PARTS[pv.partition] || pv.partition),
+    fact(t('等级'), levelCell(pv)),
+    fact(t('TOE 模块'), pv.module || '—'),
     fact('SFR', sfrTags(pv.sfr, Infinity)),
-    fact('位置', h('span', { class: 'mono' }, `${pv.path}:${pv.line_start}${pv.line_end !== pv.line_start ? `–${pv.line_end}` : ''}`)),
-    fact('函数', h('span', { class: 'mono' }, pv.function || '—')),
-    fact('缺陷族', pv.family || '—'),
-    fact('引擎', toolsText(pv.tools)),
-    fact('状态', STATUS[pv.status] || pv.status, pv.note ? h('span', { class: 'muted' }, ` — ${pv.note}`) : null));
-  const status = selectEl(Object.entries(STATUS), pv.status, () => {}, { 'aria-label': '状态' });
-  const note = h('input', { type: 'text', value: pv.note || '', placeholder: '备注（可选）', 'aria-label': '备注' });
+    fact(t('位置'), h('span', { class: 'mono' }, `${pv.path}:${pv.line_start}${pv.line_end !== pv.line_start ? `–${pv.line_end}` : ''}`)),
+    fact(t('函数'), h('span', { class: 'mono' }, pv.function || '—')),
+    fact(t('缺陷族'), pv.family || '—'),
+    fact(t('引擎'), toolsText(pv.tools)),
+    fact(t('状态'), STATUS[pv.status] || pv.status, pv.note ? h('span', { class: 'muted' }, ` — ${pv.note}`) : null));
+  const status = selectEl(Object.entries(STATUS), pv.status, () => {}, { 'aria-label': t('状态') });
+  const note = h('input', { type: 'text', value: pv.note || '', placeholder: t('备注（可选）'), 'aria-label': t('备注') });
   const dispose = h('form', { class: 'row', on: { submit: async (ev) => {
     ev.preventDefault();
     if (await saveStatus(pv.pv_id, status.value, note.value.trim())) renderTab();
-  } } }, h('label', { class: 'field' }, '处置', status), h('label', { class: 'field spacer' }, '备注', note),
-  h('button', { class: 'btn primary', type: 'submit' }, '保存'));
+  } } }, h('label', { class: 'field' }, t('处置'), status), h('label', { class: 'field spacer' }, t('备注'), note),
+  h('button', { class: 'btn primary', type: 'submit' }, t('保存')));
   fill(panel,
     section(`${pv.pv_id} · ${pv.family || ''} ${pv.function || ''}`, [facts, dispose],
-      button('‹ 回到清单', () => setTab('list'), 'btn small ghost')),
-    section('优先级构成', whyList(pv)),
-    section('AI 意见', aiOpinion(pv)),
-    section(`成员发现（${members.length}）`, membersTable(members)),
-    section('源码', sourcePanel()));
+      button(t('‹ 回到清单'), () => setTab('list'), 'btn small ghost')),
+    section(t('优先级构成'), whyList(pv)),
+    section(t('AI 意见'), aiOpinion(pv)),
+    section(t('成员发现（{n}）', { n: members.length }), membersTable(members)),
+    section(t('源码'), sourcePanel()));
 }
 
 /** The AI's grounded verdict on an entry, or a way to ask for one.  Advice only: it never moves the entry. */
 function aiOpinion(pv) {
   const ai = pv.ai;
   if (!ai) {
-    const box = h('div', { class: 'row center' }, h('span', { class: 'muted' }, '还没有经过接地校验的 AI 意见。'));
-    box.appendChild(button('让 AI 核实这一条', () => planReview({ targets: [pv.pv_id], depth: 'quick' }, box), 'btn small'));
+    const box = h('div', { class: 'row center' }, h('span', { class: 'muted' }, t('还没有经过接地校验的 AI 意见。')));
+    box.appendChild(button(t('让 AI 核实这一条'), () => planReview({ targets: [pv.pv_id], depth: 'quick' }, box), 'btn small'));
     return box;
   }
   const line = Number(ai.decisive_line) || 0;
   const fact = (label, ...value) => [h('dt', null, label), h('dd', null, value)];
   return [
     h('dl', { class: 'facts' },
-      fact('判断', verdictChip(ai.verdict), h('span', { class: 'muted' }, ` 置信度 ${ai.confidence}`)),
-      fact('决定行', line ? button(String(line), () => loadSource(line), 'btn small ghost', { title: '在源码中定位' }) : '—',
+      fact(t('判断'), verdictChip(ai.verdict), h('span', { class: 'muted' }, t(' 置信度 {n}', { n: ai.confidence }))),
+      fact(t('决定行'), line ? button(String(line), () => loadSource(line), 'btn small ghost', { title: t('在源码中定位') }) : '—',
         ai.evidence_quote ? h('code', { class: 'quote' }, ai.evidence_quote) : null),
-      fact('理由', h('span', { class: 'prose' }, ai.rationale || '—')),
-      ai.exploit_note ? fact('可利用性', h('span', { class: 'prose' }, ai.exploit_note)) : null,
-      ai.level_suggestion ? fact('建议等级', levelChip(ai.level_suggestion)) : null,
-      fact('来源', h('span', { class: 'muted' }, `${ai.lens} 透镜 v${ai.lens_version} · ${ai.model} · ${ai.job} · ${fmtTime(ai.at)}`))),
-    h('p', { class: 'note' }, 'AI 意见只是建议：条目仍在清单中，处置由评估员决定。'),
+      fact(t('理由'), h('span', { class: 'prose' }, ai.rationale || '—')),
+      ai.exploit_note ? fact(t('可利用性'), h('span', { class: 'prose' }, ai.exploit_note)) : null,
+      ai.level_suggestion ? fact(t('建议等级'), levelChip(ai.level_suggestion)) : null,
+      fact(t('来源'), h('span', { class: 'muted' }, t('{lens} 透镜 v{version} · {model} · {job} · {at}', { lens: ai.lens, version: ai.lens_version, model: ai.model, job: ai.job, at: fmtTime(ai.at) })))),
+    h('p', { class: 'note' }, t('AI 意见只是建议：条目仍在清单中，处置由评估员决定。')),
   ];
 }
 
@@ -1239,41 +1338,41 @@ async function planReview(args, box) {
   if (!res) return;
   const plan = res.plan;
   if (!plan.targets) {
-    fill(box, h('span', { class: 'muted' }, `没有需要审查的单元（${Object.entries(plan.skipped).map(([k, n]) => `${k} ${n}`).join('；') || '范围为空'}）。`));
+    fill(box, h('span', { class: 'muted' }, t('没有需要审查的单元（{why}）。', { why: Object.entries(plan.skipped).map(([k, n]) => `${k} ${n}`).join(t('；')) || t('范围为空') })));
     return;
   }
-  const minutes = h('input', { type: 'number', min: '1', max: '240', value: String(plan.budget_minutes), class: 'small num-input', 'aria-label': 'GPU 额度（分钟）' });
-  const start = button('开始审查', async () => {
+  const minutes = h('input', { type: 'number', min: '1', max: '240', value: String(plan.budget_minutes), class: 'small num-input', 'aria-label': t('GPU 额度（分钟）') });
+  const start = button(t('开始审查'), async () => {
     start.disabled = true;
     const out = await act(() => post(ep('/review/start'), { ...args, budget_minutes: Number(minutes.value) }));
     if (!out) { start.disabled = false; return; }
     upsertJob(out.job);
-    fill(box, h('span', { class: 'muted' }, `已开始 ${out.job.id}；结果会出现在时间线和清单里。`));
+    fill(box, h('span', { class: 'muted' }, t('已开始 {id}；结果会出现在时间线和清单里。', { id: out.job.id })));
   }, 'btn small primary');
   fill(box,
-    h('span', null, `核实 ${plan.counts.T1} 条、查看 ${plan.counts.T2} 个单元；约 ${fmtElapsed(plan.estimate_seconds)} GPU`),
+    h('span', null, t('核实 {t1} 条、查看 {t2} 个单元；约 {time} GPU', { t1: plan.counts.T1, t2: plan.counts.T2, time: fmtElapsed(plan.estimate_seconds) })),
     h('span', { class: 'faint small' }, plan.basis),
-    h('label', { class: 'row center small' }, 'GPU 额度', minutes, '分钟'), start);
+    h('label', { class: 'row center small' }, t('GPU 额度'), minutes, t('分钟')), start);
 }
 
 function whyList(pv) {
   const parts = Object.entries(pv.priority_why || {});
   return h('dl', { class: 'why' },
     parts.map(([key, n]) => [h('dt', null, WHY[key] || key), h('dd', { class: n ? null : 'zero' }, `+${n}`)]),
-    h('dt', { class: 'total' }, '优先级'), h('dd', { class: 'total' }, pv.priority));
+    h('dt', { class: 'total' }, t('优先级')), h('dd', { class: 'total' }, pv.priority));
 }
 
 function membersTable(members) {
   const cols = ['引擎', '规则', '行', '等级', '原始严重度', 'CWE', '消息', '上下文'];
   return h('div', { class: 'table-wrap' }, h('table', { class: 'grid' },
-    h('thead', null, h('tr', null, cols.map((c) => h('th', { scope: 'col' }, c)))),
+    h('thead', null, h('tr', null, cols.map((c) => h('th', { scope: 'col' }, t(c))))),
     h('tbody', null, members.map((m) => {
       const line = parseInt(m.line, 10) || 0;
       return h('tr', null,
         h('td', { class: 'nowrap' }, m.tool),
         h('td', { class: 'cell-id' }, m.rule_id),
         h('td', { class: 'nowrap' }, line
-          ? button(`${m.line}${m.column ? `:${m.column}` : ''}`, () => loadSource(line), 'btn small ghost', { title: '在源码中定位' })
+          ? button(`${m.line}${m.column ? `:${m.column}` : ''}`, () => loadSource(line), 'btn small ghost', { title: t('在源码中定位') })
           : m.line),
         h('td', null, m.review_level ? levelChip(m.review_level) : '—'),
         h('td', { class: 'nowrap' }, m.original_severity || '—'),
@@ -1284,8 +1383,8 @@ function membersTable(members) {
 }
 
 function sourcePanel() {
-  const radius = selectEl([6, 12, 20, 40].map((n) => [String(n), `上下 ${n} 行`]), String(S.radius),
-    (v) => { S.radius = Number(v); loadSource(S.sourceLine); }, { class: 'small', 'aria-label': '显示范围' });
+  const radius = selectEl([6, 12, 20, 40].map((n) => [String(n), t('上下 {n} 行', { n })]), String(S.radius),
+    (v) => { S.radius = Number(v); loadSource(S.sourceLine); }, { class: 'small', 'aria-label': t('显示范围') });
   S.srcEl = h('div');
   drawSource();
   return [h('div', { class: 'row center' }, h('span', { class: 'mono' }, S.source ? S.source.path : S.pv.pv.path),
@@ -1296,10 +1395,10 @@ function drawSource() {
   const src = S.source;
   if (!S.srcEl || !src) return;
   const marks = new Set(S.pv.members.map((m) => parseInt(m.line, 10)));
-  const box = h('div', { class: 'source', tabindex: 0, 'aria-label': `源码 ${src.path}` }, h('table', null, h('tbody', null,
+  const box = h('div', { class: 'source', tabindex: 0, 'aria-label': t('源码 {path}', { path: src.path }) }, h('table', null, h('tbody', null,
     src.lines.map((l) => h('tr', { class: l.marked || marks.has(l.n) ? 'marked' : null, 'data-n': l.n },
       h('td', { class: 'src-n' }, l.n), h('td', null, l.text))))));
-  fill(S.srcEl, src.lines.length ? box : h('p', { class: 'empty' }, '这个文件在该范围内没有内容。'));
+  fill(S.srcEl, src.lines.length ? box : h('p', { class: 'empty' }, t('这个文件在该范围内没有内容。')));
   requestAnimationFrame(() => {
     const row = box.querySelector(`tr[data-n="${Number(S.sourceLine)}"]`);
     if (row) box.scrollTop = Math.max(0, row.offsetTop - box.clientHeight / 3);
@@ -1319,7 +1418,7 @@ async function loadSource(line) {
 async function pinModel() {
   const out = await act(() => post(ep('/pin_model')));
   if (!out) return;
-  toast(`已钉住 ${out.model_pin.host}:${out.model_pin.port}（${out.model_pin.model}）`, 'info');
+  toast(t('已钉住 {host}:{port}（{model}）', { host: out.model_pin.host, port: out.model_pin.port, model: out.model_pin.model }), 'info');
   loadEval();
 }
 
@@ -1328,74 +1427,74 @@ function renderProfile(panel) {
   if (S.tomlSha !== p.sha256 && !S.tomlDirty) Object.assign(S, { toml: p.text, tomlSha: p.sha256 });
   const builtins = S.app ? S.app.builtin_profiles : [];
   const builtin = selectEl(builtins.map((b) => [b, b]), builtins.includes(p.name) ? p.name : builtins[0], () => {},
-    { 'aria-label': '内置档案' });
-  const by = h('input', { type: 'text', value: S.confirmBy, placeholder: '确认人姓名', 'aria-label': '确认人',
+    { 'aria-label': t('内置档案') });
+  const by = h('input', { type: 'text', value: S.confirmBy, placeholder: t('确认人姓名'), 'aria-label': t('确认人'),
     on: { input: (ev) => { S.confirmBy = ev.target.value; } } });
   const confirm = p.status === 'confirmed'
-    ? h('p', { class: 'ok-text' }, '档案已确认。再改动会生成新的草稿版本，需要重新确认。')
+    ? h('p', { class: 'ok-text' }, t('档案已确认。再改动会生成新的草稿版本，需要重新确认。'))
     : h('form', { class: 'row', on: { submit: (ev) => { ev.preventDefault(); confirmProfile(); } } },
-      h('label', { class: 'field' }, '确认人', by),
-      h('button', { class: 'btn primary', type: 'submit' }, '确认档案'),
-      h('span', { class: 'muted small' }, p.status === 'builtin' ? '内置档案会先复制进本评估，再标为已确认。' : '确认后按此档案重算分级和清单。'));
+      h('label', { class: 'field' }, t('确认人'), by),
+      h('button', { class: 'btn primary', type: 'submit' }, t('确认档案')),
+      h('span', { class: 'muted small' }, p.status === 'builtin' ? t('内置档案会先复制进本评估，再标为已确认。') : t('确认后按此档案重算分级和清单。')));
   const pin = S.ev.model_pin;
-  const pinRow = h('div', { class: 'row center' }, h('span', { class: 'muted' }, '模型主机'),
+  const pinRow = h('div', { class: 'row center' }, h('span', { class: 'muted' }, t('模型主机')),
     pin ? h('span', { class: 'mono' }, `${pin.host}:${pin.port} · ${pin.model} · ${(pin.addresses || []).join(', ')}`)
-      : h('span', { class: 'error-text' }, '未钉住：对话和 AI 审查都不会发出请求'),
-    button(pin ? '重新钉住' : '钉住本地模型主机', pinModel, pin ? 'btn small ghost' : 'btn small primary'));
+      : h('span', { class: 'error-text' }, t('未钉住：对话和 AI 审查都不会发出请求')),
+    button(pin ? t('重新钉住') : t('钉住本地模型主机'), pinModel, pin ? 'btn small ghost' : 'btn small primary'));
   const pub = S.ev.public_model || {};
   const pubRow = S.ev.evaluation.confidentiality === 'public' && pub.configured
-    ? h('div', { class: 'row center' }, h('span', { class: 'muted' }, '公开模型'),
-      h('span', null, `${pub.model} @ ${pub.host}：`, pub.switched_on ? h('b', null, '已允许') : '未允许',
-        h('span', { class: 'muted small' }, '（只用于本评估的批量 AI 审查，逐次在计划里选择；对话始终走本地 GPU；外发并按量计费）')),
-      button(pub.switched_on ? '关闭' : '允许使用', async () => {
+    ? h('div', { class: 'row center' }, h('span', { class: 'muted' }, t('公开模型')),
+      h('span', null, `${pub.model} @ ${pub.host}`, t('：'), pub.switched_on ? h('b', null, t('已允许')) : t('未允许'),
+        h('span', { class: 'muted small' }, t('（只用于本评估的批量 AI 审查，逐次在计划里选择；对话始终走本地 GPU；外发并按量计费）'))),
+      button(pub.switched_on ? t('关闭') : t('允许使用'), async () => {
         const out = await act(() => post(ep('/allow_public_model'), { allow: !pub.switched_on }));
         if (out) loadEval();
       }, pub.switched_on ? 'btn small ghost' : 'btn small'))
     : null;
   fill(panel,
-    section('档案', [
+    section(t('档案'), [
       pinRow,
       pubRow,
       h('p', null, h('b', null, p.name), ' ', h('span', { class: `badge ${p.status}` }, PROFILE_STATUS[p.status] || p.status),
         h('span', { class: 'muted small mono' }, `  sha256 ${short(p.sha256)}`)),
-      h('div', { class: 'row' }, h('label', { class: 'field' }, '内置档案', builtin),
-        button('使用内置档案', () => useBuiltin(builtin.value))),
+      h('div', { class: 'row' }, h('label', { class: 'field' }, t('内置档案'), builtin),
+        button(t('使用内置档案'), () => useBuiltin(builtin.value))),
       confirm,
-      h('p', { class: 'note' }, '更换或确认档案后，如果已经跑过工具，清单会按新档案自动重建（见「任务」）。'),
+      h('p', { class: 'note' }, t('更换或确认档案后，如果已经跑过工具，清单会按新档案自动重建（见「任务」）。')),
     ]),
     h('div', { class: 'two-col' },
-      section(`SFR（${p.sfr.length}）`, h('ul', { class: 'list-plain' },
+      section(t('SFR（{n}）', { n: p.sfr.length }), h('ul', { class: 'list-plain' },
         p.sfr.map((s) => h('li', null, h('span', { class: 'mono' }, s.id), s.title ? h('span', { class: 'muted' }, ` — ${s.title}`) : null)))),
-      section(`等级（${p.levels.length}）`, h('ul', { class: 'list-plain' },
+      section(t('等级（{n}）', { n: p.levels.length }), h('ul', { class: 'list-plain' },
         [...p.levels].sort((a, b) => (b.rank || 0) - (a.rank || 0)).map((l) => h('li', null, levelChip(l.id),
-          h('span', { class: 'muted small' }, ` 秩 ${l.rank}`), l.description ? h('div', { class: 'small muted' }, l.description) : null))))),
-    section(`TOE 模块（${p.toe_modules.length}）`, [
+          h('span', { class: 'muted small' }, t(' 秩 {n}', { n: l.rank })), l.description ? h('div', { class: 'small muted' }, l.description) : null))))),
+    section(t('TOE 模块（{n}）', { n: p.toe_modules.length }), [
       h('ul', { class: 'list-plain' }, p.toe_modules.map((m) => h('li', null, h('b', null, m.id), ' ',
         h('span', { class: 'mono muted' }, (m.paths || []).join('  '))))),
-      p.excludes.length ? h('h4', null, '排除') : null,
+      p.excludes.length ? h('h4', null, t('排除')) : null,
       p.excludes.length ? h('ul', { class: 'list-plain' }, p.excludes.map((x) => h('li', null,
         h('span', { class: 'mono' }, (x.paths || []).join('  ')), x.reason ? h('span', { class: 'muted' }, ` — ${x.reason}`) : null))) : null,
     ]),
-    section(`分级规则（${p.grading_rules.length}）`, rulesTable(p.grading_rules)),
-    section('上传 TOML', tomlEditor()),
-    section('从文档抽取档案', documentsForm()));
+    section(t('分级规则（{n}）', { n: p.grading_rules.length }), rulesTable(p.grading_rules)),
+    section(t('上传 TOML'), tomlEditor()),
+    section(t('从文档抽取档案'), documentsForm()));
 }
 
 function rulesTable(rules) {
   const match = (m) => Object.entries(m || {}).map(([k, v]) =>
-    `${k} = ${Array.isArray(v) ? v.join(', ') : typeof v === 'object' ? JSON.stringify(v) : v}`).join('；') || '（任意）';
+    `${k} = ${Array.isArray(v) ? v.join(', ') : typeof v === 'object' ? JSON.stringify(v) : v}`).join(t('；')) || t('（任意）');
   return h('div', { class: 'table-wrap' }, h('table', { class: 'grid' },
-    h('thead', null, h('tr', null, ['匹配', '等级', '依据'].map((c) => h('th', { scope: 'col' }, c)))),
+    h('thead', null, h('tr', null, ['匹配', '等级', '依据'].map((c) => h('th', { scope: 'col' }, t(c))))),
     h('tbody', null, rules.map((r) => h('tr', null,
       h('td', { class: 'mono' }, match(r.match)),
       h('td', null, levelChip(r.level)),
-      h('td', { class: 'small' }, BASIS[r.basis] ? BASIS[r.basis][1].replace('依据：', '') : r.basis))))));
+      h('td', { class: 'small' }, BASIS[r.basis] ? BASIS[r.basis][1] : r.basis))))));
 }
 
 function tomlEditor() {
-  const area = h('textarea', { class: 'toml', spellcheck: 'false', 'aria-label': '档案 TOML', value: S.toml,
+  const area = h('textarea', { class: 'toml', spellcheck: 'false', 'aria-label': t('档案 TOML'), value: S.toml,
     on: { input: (ev) => { S.toml = ev.target.value; S.tomlDirty = true; } } });
-  const file = h('input', { type: 'file', accept: '.toml,text/plain', 'aria-label': '从文件载入 TOML', on: { change: async (ev) => {
+  const file = h('input', { type: 'file', accept: '.toml,text/plain', 'aria-label': t('从文件载入 TOML'), on: { change: async (ev) => {
     const chosen = ev.target.files[0];
     if (!chosen) return;
     Object.assign(S, { toml: await chosen.text(), tomlDirty: true });
@@ -1406,7 +1505,7 @@ function tomlEditor() {
     try {
       const res = await post(ep('/profile'), { toml: area.value });
       Object.assign(S, { tomlError: '', tomlDirty: false });
-      toast(`已保存为档案草稿 ${res.profile.name}`, 'info');
+      toast(t('已保存为档案草稿 {name}', { name: res.profile.name }), 'info');
       loadEval();
     } catch (e) {
       S.tomlError = e.message;
@@ -1414,45 +1513,45 @@ function tomlEditor() {
       error.hidden = false;
     }
   };
-  return [h('p', { class: 'muted small' }, '下面是当前档案的 TOML。可以直接编辑，或从文件载入；保存时先校验，通过后成为下一版草稿。'),
-    h('div', { class: 'row center' }, h('label', { class: 'field' }, '从文件载入', file)), area, error,
-    h('div', { class: 'row center' }, button('校验并保存', save, 'btn primary'),
-      button('还原为当前档案', () => { Object.assign(S, { toml: S.ev.profile.text, tomlDirty: false, tomlError: '' }); renderTab(); }, 'btn ghost'))];
+  return [h('p', { class: 'muted small' }, t('下面是当前档案的 TOML。可以直接编辑，或从文件载入；保存时先校验，通过后成为下一版草稿。')),
+    h('div', { class: 'row center' }, h('label', { class: 'field' }, t('从文件载入'), file)), area, error,
+    h('div', { class: 'row center' }, button(t('校验并保存'), save, 'btn primary'),
+      button(t('还原为当前档案'), () => { Object.assign(S, { toml: S.ev.profile.text, tomlDirty: false, tomlError: '' }); renderTab(); }, 'btn ghost'))];
 }
 
 async function useBuiltin(name) {
   const res = await act(() => post(ep('/profile'), { builtin: name }));
   if (!res) return;
   S.tomlDirty = false;
-  toast(`已使用内置档案 ${res.profile.name}`, 'info');
+  toast(t('已使用内置档案 {name}', { name: res.profile.name }), 'info');
   loadEval();
 }
 
 async function confirmProfile() {
   if (!S.confirmBy.trim()) {
-    toast('请先填写确认人姓名。');
+    toast(t('请先填写确认人姓名。'));
     return;
   }
   const res = await act(() => post(ep('/profile/confirm'), { by: S.confirmBy.trim() }));
   if (!res) return;
-  toast(`档案 ${res.profile.name} 已确认`, 'info');
+  toast(t('档案 {name} 已确认', { name: res.profile.name }), 'info');
   loadEval();
 }
 
 function documentsForm() {
-  const file = h('input', { type: 'file', accept: '.pdf,.docx', 'aria-label': '选择文档' });
-  const role = selectEl(Object.entries(ROLES), 'security_target', () => {}, { 'aria-label': '文档角色' });
+  const file = h('input', { type: 'file', accept: '.pdf,.docx', 'aria-label': t('选择文档') });
+  const role = selectEl(Object.entries(ROLES), 'security_target', () => {}, { 'aria-label': t('文档角色') });
   const upload = async () => {
     const chosen = file.files[0];
-    if (!chosen) { toast('请先选择一个 .pdf 或 .docx 文件。'); return; }
-    if (chosen.size > MAX_DOCUMENT) { toast('文件超过 64 MB 上限。'); return; }
+    if (!chosen) { toast(t('请先选择一个 .pdf 或 .docx 文件。')); return; }
+    if (chosen.size > MAX_DOCUMENT) { toast(t('文件超过 64 MB 上限。')); return; }
     // Header values must be Latin-1; a non-ASCII name travels percent-encoded.
     const name = /^[\x20-\x7e]*$/.test(chosen.name) ? chosen.name : encodeURIComponent(chosen.name);
     const res = await act(() => api(ep('/documents'), { raw: chosen, headers: { 'X-Filename': name, 'X-Role': role.value } }));
     if (!res) return;
     S.docs.push(res.document);
     file.value = '';
-    toast(`已上传 ${res.document.name}`, 'info');
+    toast(t('已上传 {name}', { name: res.document.name }), 'info');
     renderTab();
   };
   const extract = async () => {
@@ -1462,76 +1561,77 @@ function documentsForm() {
       upsertJob(res.job);
       renderTab();
     } catch (e) {
-      toast(e.status === 409 ? '已有任务在运行，请等它结束或先停止。' : e.message);
+      toast(e.status === 409 ? t('已有任务在运行，请等它结束或先停止。') : e.message);
     }
   };
   return [
-    h('p', { class: 'muted small' }, '上传 Security Target 和测试计划（pdf 或 docx，≤64 MB），再从中抽取一版档案草稿。'),
-    h('div', { class: 'row' }, h('label', { class: 'field' }, '文档', file), h('label', { class: 'field' }, '角色', role),
-      button('上传', upload)),
+    h('p', { class: 'muted small' }, t('上传 Security Target 和测试计划（pdf 或 docx，≤64 MB），再从中抽取一版档案草稿。')),
+    h('div', { class: 'row' }, h('label', { class: 'field' }, t('文档'), file), h('label', { class: 'field' }, t('角色'), role),
+      button(t('上传'), upload)),
     S.docs.length ? h('ul', { class: 'list-plain' }, S.docs.map((d) => h('li', null, d.name,
       h('span', { class: 'muted small' }, ` · ${ROLES[d.role] || d.role || ''} · sha256 ${short(d.sha256)}`)))) : null,
-    h('div', { class: 'row center' }, button('从文档抽取档案', extract, 'btn primary'),
-      h('span', { class: 'muted small' }, '在本地 GPU 上运行，可能需要数分钟；进度见「任务」。结果是一版草稿，逐项核对后再确认。')),
-    S.extractJob ? h('p', { class: 'note' }, `抽取任务 ${S.extractJob} 已开始。`, button('查看任务', () => setTab('tasks'), 'btn small ghost')) : null,
+    h('div', { class: 'row center' }, button(t('从文档抽取档案'), extract, 'btn primary'),
+      h('span', { class: 'muted small' }, t('在本地 GPU 上运行，可能需要数分钟；进度见「任务」。结果是一版草稿，逐项核对后再确认。'))),
+    S.extractJob ? h('p', { class: 'note' }, t('抽取任务 {id} 已开始。', { id: S.extractJob }), button(t('查看任务'), () => setTab('tasks'), 'btn small ghost')) : null,
   ];
 }
 
 // -- 覆盖 ---------------------------------------------------------------------------------------
 function renderCoverage(panel) {
-  const t = S.ev.triage;
-  if (!t) {
-    fill(panel, noList('跑完工具后，这里显示分诊守恒：TOE 内的每个簇都落在主分区、未分级或低于阈值之一。'));
+  const tri = S.ev.triage;
+  if (!tri) {
+    fill(panel, noList(t('跑完工具后，这里显示分诊守恒：TOE 内的每个簇都落在主分区、未分级或低于阈值之一。')));
     return;
   }
-  const sum = t.partition_main + t.partition_unmapped + t.partition_below;
+  const sum = tri.partition_main + tri.partition_unmapped + tri.partition_below;
   const stat = (value, label) => h('div', { class: 'stat' }, h('div', { class: 'stat-value' }, value), h('div', { class: 'stat-label' }, label));
-  const aiBox = h('div', null, h('p', { class: 'empty' }, '正在载入覆盖情况…'));
+  const aiBox = h('div', null, h('p', { class: 'empty' }, t('正在载入覆盖情况…')));
   fill(panel,
-    section('分诊守恒', [
-      h('p', { class: 'equation' }, 'TOE 内 ', h('b', null, t.in_toe), ' = 主分区 ', h('b', null, t.partition_main),
-        ' + 未分级 ', h('b', null, t.partition_unmapped), ' + 低于阈值 ', h('b', null, t.partition_below), '  ',
-        sum === t.in_toe ? h('span', { class: 'ok-text' }, '✓ 守恒') : h('span', { class: 'error-text' }, `✗ 相差 ${t.in_toe - sum}`)),
-      h('p', { class: 'muted' }, `另有 TOE 外 ${t.outside_toe} 个簇；共 ${t.clusters} 个簇，来自 ${t.findings} 条发现。`),
-      h('div', { class: 'stats' }, stat(t.findings, '发现'), stat(t.clusters, '簇'), stat(t.in_toe, 'TOE 内'),
-        stat(t.outside_toe, 'TOE 外'), stat(t.listed, '列入清单'), stat(t.kept, '保持编号'), stat(t.new, '新增编号'),
-        stat(t.retired, '退役编号')),
+    section(t('分诊守恒'), [
+      h('p', { class: 'equation' }, t('TOE 内 '), h('b', null, tri.in_toe), t(' = 主分区 '), h('b', null, tri.partition_main),
+        t(' + 未分级 '), h('b', null, tri.partition_unmapped), t(' + 低于阈值 '), h('b', null, tri.partition_below), '  ',
+        sum === tri.in_toe ? h('span', { class: 'ok-text' }, t('✓ 守恒')) : h('span', { class: 'error-text' }, t('✗ 相差 {n}', { n: tri.in_toe - sum }))),
+      h('p', { class: 'muted' }, t('另有 TOE 外 {outside} 个簇；共 {clusters} 个簇，来自 {findings} 条发现。', { outside: tri.outside_toe, clusters: tri.clusters, findings: tri.findings })),
+      h('div', { class: 'stats' }, stat(tri.findings, t('发现')), stat(tri.clusters, t('簇')), stat(tri.in_toe, t('TOE 内')),
+        stat(tri.outside_toe, t('TOE 外')), stat(tri.listed, t('列入清单')), stat(tri.kept, t('保持编号')), stat(tri.new, t('新增编号')),
+        stat(tri.retired, t('退役编号'))),
     ]),
-    section('开始 AI 审查', reviewForm()),
+    section(t('开始 AI 审查'), reviewForm()),
     aiBox,
-    section('版本对比（复评）', diffForm()));
+    section(t('版本对比（复评）'), diffForm()));
   loadCoverage(aiBox);
 }
 
 /** Compare this evaluation's list with another evaluation of an earlier version of the code. */
 function diffForm() {
   const others = (S.app.evaluations || []).filter((e) => e.id !== S.id);
-  if (!others.length) return h('p', { class: 'empty' }, '没有其他评估可以对比。');
-  const pick = selectEl(others.map((e) => [e.id, `${e.name} · ${e.source}`]), others[0].id, () => {}, { 'aria-label': '基准评估' });
+  if (!others.length) return h('p', { class: 'empty' }, t('没有其他评估可以对比。'));
+  const pick = selectEl(others.map((e) => [e.id, `${e.name} · ${e.source}`]), others[0].id, () => {}, { 'aria-label': t('基准评估') });
   const out = h('div');
   const run = async (ev) => {
     ev.preventDefault();
     const res = await act(() => api(ep(`/diff?against=${encodeURIComponent(pick.value)}`)));
     if (!res) return;
     const d = res.diff;
-    const how = Object.entries(d.counts.how).map(([k, n]) => `${{ fingerprint: '同一发现', anchor: '同一锚点', moved: '移动' }[k] || k} ${n}`).join('，');
+    const matched = { fingerprint: '同一发现', anchor: '同一锚点', moved: '移动' };
+    const how = Object.entries(d.counts.how).map(([k, n]) => `${matched[k] ? t(matched[k]) : k} ${n}`).join(t('，'));
     const table = (rows, cols, cells) => rows.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'grid' },
-      h('thead', null, h('tr', null, cols.map((c) => h('th', { scope: 'col' }, c)))),
-      h('tbody', null, rows.map((r) => h('tr', null, cells(r).map((c) => h('td', null, c))))))) : h('p', { class: 'empty' }, '无');
+      h('thead', null, h('tr', null, cols.map((c) => h('th', { scope: 'col' }, t(c))))),
+      h('tbody', null, rows.map((r) => h('tr', null, cells(r).map((c) => h('td', null, c))))))) : h('p', { class: 'empty' }, t('无'));
     fill(out,
-      h('p', { class: 'equation' }, `基准 ${d.base.listed} 条 → 本评估 ${d.head.listed} 条：保留 `, h('b', null, d.counts.kept),
-        `（${how || '—'}），新增 `, h('b', null, d.counts.new), '，消失 ', h('b', null, d.counts.gone),
-        `；可沿用的处置 ${d.counts.dispositions_to_reuse} 条`),
-      h('h4', null, '新增（基准里没有）'), table(d.new, ['条目', '等级', '位置', '缺陷族'],
+      h('p', { class: 'equation' }, t('基准 {base} 条 → 本评估 {head} 条：保留 ', { base: d.base.listed, head: d.head.listed }), h('b', null, d.counts.kept),
+        t('（{how}），新增 ', { how: how || '—' }), h('b', null, d.counts.new), t('，消失 '), h('b', null, d.counts.gone),
+        t('；可沿用的处置 {n} 条', { n: d.counts.dispositions_to_reuse })),
+      h('h4', null, t('新增（基准里没有）')), table(d.new, ['条目', '等级', '位置', '缺陷族'],
         (r) => [r.pv_id, levelChip(r.level), `${r.path}:${r.line_start}`, r.family]),
-      h('h4', null, '消失（修复、删除或无法辨认的移动）'), table(d.gone, ['基准条目', '等级', '位置', '缺陷族', '基准处置'],
+      h('h4', null, t('消失（修复、删除或无法辨认的移动）')), table(d.gone, ['基准条目', '等级', '位置', '缺陷族', '基准处置'],
         (r) => [r.pv_id, levelChip(r.level), `${r.path}:${r.line_start}`, r.family, STATUS[r.status] || r.status]),
-      h('h4', null, '保留且基准已处置'), table(d.kept.filter((r) => r.base_status && r.base_status !== 'open'),
+      h('h4', null, t('保留且基准已处置')), table(d.kept.filter((r) => r.base_status && r.base_status !== 'open'),
         ['条目', '基准条目', '匹配', '基准处置', '备注'], (r) => [r.pv_id, r.base_pv_id, r.how, STATUS[r.base_status] || r.base_status, r.base_note]),
-      d.kept.length + d.new.length + d.gone.length >= d.truncated_to ? h('p', { class: 'note' }, `每类最多显示 ${d.truncated_to} 条。`) : null);
+      d.kept.length + d.new.length + d.gone.length >= d.truncated_to ? h('p', { class: 'note' }, t('每类最多显示 {n} 条。', { n: d.truncated_to })) : null);
   };
-  return [h('form', { class: 'toolbar filters', on: { submit: run } }, h('label', { class: 'field' }, '基准评估（旧版本）', pick),
-    h('button', { class: 'btn', type: 'submit' }, '对比')), out];
+  return [h('form', { class: 'toolbar filters', on: { submit: run } }, h('label', { class: 'field' }, t('基准评估（旧版本）'), pick),
+    h('button', { class: 'btn', type: 'submit' }, t('对比'))), out];
 }
 
 async function loadCoverage(box) {
@@ -1547,30 +1647,30 @@ async function loadCoverage(box) {
     h('tbody', null, c.sfr.map((sfr) => h('tr', null, h('th', { scope: 'row', title: sfr.title }, sfr.id),
       c.modules.map((m) => {
         const cell = c.matrix[sfr.id][m];
-        const text = cell.listed || cell.looked ? `${cell.verified}/${cell.listed}${cell.looked ? ` · 看 ${cell.looked}` : ''}` : '—';
+        const text = cell.listed || cell.looked ? `${cell.verified}/${cell.listed}${cell.looked ? t(' · 看 {n}', { n: cell.looked }) : ''}` : '—';
         return h('td', { class: `num${cell.listed && cell.verified === cell.listed ? ' ok-text' : ''}` }, text);
-    })))))) : h('p', { class: 'empty' }, '档案里没有 SFR 或 TOE 模块。');
+    })))))) : h('p', { class: 'empty' }, t('档案里没有 SFR 或 TOE 模块。'));
   const lenses = Object.entries(c.lenses);
   const lensTable = lenses.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'grid' },
-    h('thead', null, h('tr', null, ['透镜', '请求', '已答', '失败', '未排上', '论断', '接地失败率', 'GPU 秒'].map((x) => h('th', { scope: 'col' }, x)))),
+    h('thead', null, h('tr', null, ['透镜', '请求', '已答', '失败', '未排上', '论断', '接地失败率', 'GPU 秒'].map((x) => h('th', { scope: 'col' }, t(x))))),
     h('tbody', null, lenses.map(([name, l]) => h('tr', null, h('td', { class: 'cell-id' }, name),
       [l.asked, l.answered, l.failed, l.unscheduled, l.claims].map((n) => h('td', { class: 'num' }, n)),
       h('td', { class: 'num' }, l.grounding_failure_rate === null ? '—' : `${Math.round(l.grounding_failure_rate * 100)}%`),
-      h('td', { class: 'num' }, l.gpu_seconds)))))) : h('p', { class: 'empty' }, '还没有 AI 审查。');
+      h('td', { class: 'num' }, l.gpu_seconds)))))) : h('p', { class: 'empty' }, t('还没有 AI 审查。'));
   const unreviewed = Object.entries(c.unreviewed);
   const g = c.granted_seconds;
   fill(box,
-    section('AI 审查', [
-      h('p', { class: 'equation' }, '清单 ', h('b', null, c.listed), ' 条，AI 已核实 ', h('b', null, c.verified),
-        ' 条；经二次复核进入清单的 AI 新发现 ', h('b', null, c.promoted), ' 条'),
+    section(t('AI 审查'), [
+      h('p', { class: 'equation' }, t('清单 '), h('b', null, c.listed), t(' 条，AI 已核实 '), h('b', null, c.verified),
+        t(' 条；经二次复核进入清单的 AI 新发现 '), h('b', null, c.promoted), t(' 条')),
       h('div', { class: 'stats' }, verdicts),
-      h('p', { class: 'muted' }, `GPU 额度：已批准 ${fmtElapsed(g.granted)}，已用 ${fmtElapsed(g.used)}，剩余 ${fmtElapsed(g.left)}。`),
+      h('p', { class: 'muted' }, t('GPU 额度：已批准 {granted}，已用 {used}，剩余 {left}。', { granted: fmtElapsed(g.granted), used: fmtElapsed(g.used), left: fmtElapsed(g.left) })),
     ]),
-    section('SFR × TOE 模块（已核实/清单条目 · 查看过的无告警单元）', matrix),
-    section('透镜与接地', [lensTable, h('p', { class: 'note' }, '接地失败：AI 引用的行号或原文不在它看到的代码里。这样的论断不会进入清单。')]),
-    section('没有审查到的单元', unreviewed.length
-      ? h('ul', { class: 'plain' }, unreviewed.map(([reason, n]) => h('li', null, `${reason}：${n}`)))
-      : h('p', { class: 'empty' }, '没有：计划内的单元都已审查。')));
+    section(t('SFR × TOE 模块（已核实/清单条目 · 查看过的无告警单元）'), matrix),
+    section(t('透镜与接地'), [lensTable, h('p', { class: 'note' }, t('接地失败：AI 引用的行号或原文不在它看到的代码里。这样的论断不会进入清单。'))]),
+    section(t('没有审查到的单元'), unreviewed.length
+      ? h('ul', { class: 'plain' }, unreviewed.map(([reason, n]) => h('li', null, `${reason}${t('：')}${n}`)))
+      : h('p', { class: 'empty' }, t('没有：计划内的单元都已审查。'))));
 }
 
 function reviewForm() {
@@ -1579,23 +1679,23 @@ function reviewForm() {
   const pub = S.ev.public_model;
   const box = h('div', { class: 'review-plan' });
   const pick = (key, label, options) => h('label', { class: 'field' }, label,
-    selectEl([['', '全部'], ...options], f[key], (v) => { f[key] = v; }));
+    selectEl([['', t('全部')], ...options], f[key], (v) => { f[key] = v; }));
   const form = h('form', { class: 'toolbar filters', on: { submit: (ev) => {
     ev.preventDefault();
     const focus = Object.fromEntries(['sfr', 'module', 'partition'].filter((k) => f[k]).map((k) => [k, f[k]]));
     planReview({ focus, depth: f.depth, channel: pub && pub.allowed && f.channel === 'public' ? 'public' : 'local' }, box);
   } } },
   pick('sfr', 'SFR', (p.sfr || []).map((s) => [s.id, `${s.id} ${s.title || ''}`])),
-  pick('module', 'TOE 模块', (p.toe_modules || []).map((m) => [m.id, m.id])),
-  pick('partition', '分区', [['main', PARTS.main], ['unmapped', PARTS.unmapped]]),
-  h('label', { class: 'field' }, '深度', selectEl(Object.entries(DEPTH), f.depth, (v) => { f.depth = v; })),
-  pub && pub.allowed ? h('label', { class: 'field' }, '模型', selectEl([['local', `本地 GPU（${S.ev.agent.model || ''}）`],
-    ['public', `公开模型 ${pub.model}（外发到 ${pub.host}，按量计费）`]], f.channel || 'local', (v) => { f.channel = v; })) : null,
-  h('button', { class: 'btn', type: 'submit', disabled: !(S.ev.agent && S.ev.agent.available) }, '生成计划'));
+  pick('module', t('TOE 模块'), (p.toe_modules || []).map((m) => [m.id, m.id])),
+  pick('partition', t('分区'), [['main', PARTS.main], ['unmapped', PARTS.unmapped]]),
+  h('label', { class: 'field' }, t('深度'), selectEl(Object.entries(DEPTH), f.depth, (v) => { f.depth = v; })),
+  pub && pub.allowed ? h('label', { class: 'field' }, t('模型'), selectEl([['local', t('本地 GPU（{model}）', { model: S.ev.agent.model || '' })],
+    ['public', t('公开模型 {model}（外发到 {host}，按量计费）', { model: pub.model, host: pub.host })]], f.channel || 'local', (v) => { f.channel = v; })) : null,
+  h('button', { class: 'btn', type: 'submit', disabled: !(S.ev.agent && S.ev.agent.available) }, t('生成计划')));
   return [form, box, h('p', { class: 'note' },
     S.ev.agent && S.ev.agent.available
-      ? '计划是确定性的：先列出要看的单元和估算的 GPU 时长，你点「开始审查」才会占用 GPU；对话优先，审查在对话空闲时进行。'
-      : (S.ev.agent && S.ev.agent.reason) || '模型通道不可用。')];
+      ? t('计划是确定性的：先列出要看的单元和估算的 GPU 时长，你点「开始审查」才会占用 GPU；对话优先，审查在对话空闲时进行。')
+      : (S.ev.agent && S.ev.agent.reason) || t('模型通道不可用。'))];
 }
 
 // -- 任务 ---------------------------------------------------------------------------------------
@@ -1605,23 +1705,23 @@ function renderTasks(panel) {
     type: 'checkbox', checked: S.tools.has(tool),
     on: { change: (ev) => { if (ev.target.checked) S.tools.add(tool); else S.tools.delete(tool); } },
   }), tool));
-  S.runBtn = button('跑工具', runTools, 'btn primary', { disabled: running });
+  S.runBtn = button(t('跑工具'), runTools, 'btn primary', { disabled: running });
   S.jobsEl = h('div');
   fill(panel,
-    section('跑工具', [
-      h('p', { class: 'muted small' }, '不勾选则跑全部可用工具。只用 CPU；结束后清单自动更新。'),
+    section(t('跑工具'), [
+      h('p', { class: 'muted small' }, t('不勾选则跑全部可用工具。只用 CPU；结束后清单自动更新。')),
       h('div', { class: 'row center' }, boxes, h('span', { class: 'spacer' }), S.runBtn),
     ]),
-    section('任务', S.jobsEl),
-    section('编译数据库（可选，CMake 项目）', compileDbForm()));
+    section(t('任务'), S.jobsEl),
+    section(t('编译数据库（可选，CMake 项目）'), compileDbForm()));
   renderJobs();
 }
 
 /** Preview the exact CMake configure command; it runs only on the second click, inside the sandbox. */
 function compileDbForm() {
-  const generator = selectEl([['', '默认'], ['Ninja', 'Ninja'], ['Unix Makefiles', 'Unix Makefiles']], '', () => {}, { 'aria-label': '生成器' });
-  const toolchain = h('input', { type: 'text', placeholder: '源码树内的相对路径（可选）', spellcheck: 'false', 'aria-label': '工具链文件' });
-  const defines = h('textarea', { rows: 3, placeholder: '每行一个 NAME=VALUE，例如 TFM_PLATFORM=arm/mps2/an521', spellcheck: 'false', 'aria-label': 'CMake 定义' });
+  const generator = selectEl([['', t('默认')], ['Ninja', 'Ninja'], ['Unix Makefiles', 'Unix Makefiles']], '', () => {}, { 'aria-label': t('生成器') });
+  const toolchain = h('input', { type: 'text', placeholder: t('源码树内的相对路径（可选）'), spellcheck: 'false', 'aria-label': t('工具链文件') });
+  const defines = h('textarea', { rows: 3, placeholder: t('每行一个 NAME=VALUE，例如 TFM_PLATFORM=arm/mps2/an521'), spellcheck: 'false', 'aria-label': t('CMake 定义') });
   const out = h('div', { class: 'review-plan' });
   const preview = async (ev) => {
     ev.preventDefault();
@@ -1633,21 +1733,21 @@ function compileDbForm() {
     const res = await act(() => post(ep('/compile_db/propose'), { generator: generator.value, toolchain_file: toolchain.value.trim(), defines: defs }));
     if (!res) return;
     const p = res.proposal;
-    const go = button('在沙箱里运行', async () => {
+    const go = button(t('在沙箱里运行'), async () => {
       go.disabled = true;
       const started = await act(() => post(ep('/compile_db/run'), { number: p.number }));
       if (!started) { go.disabled = false; return; }
       upsertJob(started.job);
-      fill(out, h('span', { class: 'muted' }, `已开始 ${started.job.id}：只配置不构建，结果见任务记录。`));
+      fill(out, h('span', { class: 'muted' }, t('已开始 {id}：只配置不构建，结果见任务记录。', { id: started.job.id })));
     }, 'btn small primary');
     fill(out, h('pre', { class: 'agent-code' }, p.argv.join(' ')), go);
   };
   return [
     h('form', { class: 'toolbar filters', on: { submit: preview } },
-      h('label', { class: 'field' }, '生成器', generator), h('label', { class: 'field' }, '工具链文件', toolchain),
-      h('label', { class: 'field' }, 'CMake 定义', defines), h('button', { class: 'btn', type: 'submit' }, '预览命令')),
+      h('label', { class: 'field' }, t('生成器'), generator), h('label', { class: 'field' }, t('工具链文件'), toolchain),
+      h('label', { class: 'field' }, t('CMake 定义'), defines), h('button', { class: 'btn', type: 'submit' }, t('预览命令'))),
     out,
-    h('p', { class: 'note' }, '运行在 bubblewrap 沙箱里：无网络，除本评估的构建目录外全部只读（源码树也只读），只做 CMake 配置、不编译。成功时生成新的构建上下文版本，下次跑工具即可按编译数据库分析。'),
+    h('p', { class: 'note' }, t('运行在 bubblewrap 沙箱里：无网络，除本评估的构建目录外全部只读（源码树也只读），只做 CMake 配置、不编译。成功时生成新的构建上下文版本，下次跑工具即可按编译数据库分析。')),
   ];
 }
 
@@ -1655,9 +1755,9 @@ async function runTools() {
   try {
     const res = await post(ep('/run_tools'), S.tools.size ? { tools: TOOLS.filter((t) => S.tools.has(t)) } : {});
     upsertJob(res.job);
-    toast(`任务 ${res.job.id} 已开始`, 'info');
+    toast(t('任务 {id} 已开始', { id: res.job.id }), 'info');
   } catch (e) {
-    toast(e.status === 409 ? '已有任务在运行，请等它结束或先停止。' : e.message);
+    toast(e.status === 409 ? t('已有任务在运行，请等它结束或先停止。') : e.message);
   }
 }
 
@@ -1673,7 +1773,7 @@ function renderJobs() {
   const num = (id) => Number(String(id).replace(/\D/g, '')) || 0;
   const jobs = [...S.ev.jobs].sort((a, b) => num(b.id) - num(a.id));
   if (!jobs.length) {
-    fill(box, h('p', { class: 'empty' }, '本次服务运行以来还没有任务。'));
+    fill(box, h('p', { class: 'empty' }, t('本次服务运行以来还没有任务。')));
     return;
   }
   const old = new Map([...box.querySelectorAll('.job')].map((el) => [el.dataset.job, el]));
@@ -1684,18 +1784,18 @@ function jobCard(j, previous) {
   const prevLog = previous && previous.querySelector('.progress');
   const follow = !prevLog || prevLog.scrollHeight - prevLog.scrollTop - prevLog.clientHeight < 24;
   const running = j.status === 'running';
-  const log = h('pre', { class: 'progress', tabindex: 0, 'aria-label': `任务 ${j.id} 输出` },
-    (j.progress || []).join('\n') || '（暂无输出）');
+  const log = h('pre', { class: 'progress', tabindex: 0, 'aria-label': t('任务 {id} 输出', { id: j.id }) },
+    (j.progress || []).join('\n') || t('（暂无输出）'));
   const card = h('article', { class: 'job', 'data-job': j.id },
     h('div', { class: 'job-head' },
       h('span', { class: 'job-title' }, `${JOB_KIND[j.kind] || j.kind} ${j.id}`),
       h('span', { class: `st st-${JOB_STATUS[j.status] ? j.status : 'stopped'}` }, JOB_STATUS[j.status] || j.status),
-      h('span', { class: 'job-meta' }, `开始 ${fmtTime(j.started_at)} · 用时 `,
+      h('span', { class: 'job-meta' }, t('开始 {at} · 用时 ', { at: fmtTime(j.started_at) }),
         h('span', { 'data-started': running ? j.started_at : null }, fmtElapsed(j.elapsed_seconds)),
-        j.exit_code !== null && j.exit_code !== undefined ? ` · 退出码 ${j.exit_code}` : '',
+        j.exit_code !== null && j.exit_code !== undefined ? t(' · 退出码 {code}', { code: j.exit_code }) : '',
         j.call_id ? ` · ${j.call_id}` : ''),
       h('span', { class: 'spacer' }),
-      running ? button('停止', () => stopJob(j.id), 'btn small danger') : null),
+      running ? button(t('停止'), () => stopJob(j.id), 'btn small danger') : null),
     j.error ? h('pre', { class: 'error-box' }, j.error) : null,
     log);
   requestAnimationFrame(() => { log.scrollTop = follow ? log.scrollHeight : prevLog.scrollTop; });
@@ -1717,7 +1817,10 @@ function tick() {
 }
 
 // -- start --------------------------------------------------------------------------------------
-function init() {
+async function init() {
+  await loadLang();
+  localizeTables();
+  localizeStatic();
   $('switch-eval').addEventListener('click', () => showPicker(false));
   $('tabs').addEventListener('click', (ev) => {
     const tab = ev.target.closest('[role="tab"]');

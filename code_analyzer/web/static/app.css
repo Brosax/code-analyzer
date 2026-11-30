@@ -189,6 +189,7 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .stages li.running .stage-name { color: var(--accent); border-color: var(--accent); background: var(--accent-weak); }
 .stages li.off .stage-name { border-style: dashed; }
 .stages li.done, .stages li.current, .stages li.running { color: var(--muted); }
+.lang-pick { width: auto; min-height: 24px; padding: 1px 4px; font-size: 12px; }
 
 /* ---------- picker ---------- */
 .picker { flex: 1; overflow: auto; padding: 24px 16px 48px; }
