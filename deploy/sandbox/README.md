@@ -26,6 +26,11 @@ deploy/sandbox/sandbox.sh down
 - 第一次 `up` 会生成 `data/settings.toml`：端点 `http://127.0.0.1:4000/litellm/v1`，模型名取自本机
   settings.toml。网关 key 运行时从 `~/.code-analyzer/model.env` 读入（`MODEL_ENV` 可改），不进镜像。
 - 换网关：`MODEL_GATEWAY=host:port deploy/sandbox/sandbox.sh up`。
+- 局域网入口：bench 网关（LowCostBaseStation 的 `station/tools/gateway/Caddyfile`）把
+  `http://192.168.5.34:8787/code-analyzer-sandbox/` 去前缀转到 `127.0.0.1:8766`，主页上有
+  “Code Analyzer (sandbox)” 卡片。页面检查 Host，所以 settings.toml 里的 `web_url` 必须是这个地址
+  （第一次 `up` 默认写入，`SANDBOX_WEB_URL` 可改）。网关关了 admin，改完要
+  `systemctl --user restart bench-gateway`。
 - 两个容器都是只读根文件系统、`cap_drop: ALL`、`no-new-privileges`、uid 1000；分析器另限 8 GB
   内存、512 进程。桥接容器额外保留 `NET_BIND_SERVICE`：官方 caddy 二进制带这个文件能力，
   不在边界集里会 exec 失败。

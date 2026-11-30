@@ -23,6 +23,8 @@ prepare() {
 # The sandbox's code-analyzer settings (see code_analyzer/settings.py).
 # The container has no network: 127.0.0.1:4000 is a socket to the bridge, which passes /litellm/* only.
 port = 8766
+# Where the bench gateway publishes this page (its Caddyfile: /code-analyzer-sandbox/ -> 127.0.0.1:8766).
+web_url = "${SANDBOX_WEB_URL:-http://192.168.5.34:8787/code-analyzer-sandbox/}"
 
 [local_model]
 endpoint = "http://127.0.0.1:4000/litellm/v1"
