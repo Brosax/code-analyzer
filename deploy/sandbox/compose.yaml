@@ -1,0 +1,46 @@
+# code-analyzer with no network, plus a bridge that lets exactly one thing out (the model API)
+# and one thing in (the page, on the host's 127.0.0.1:8766).  Use deploy/sandbox/sandbox.sh,
+# which creates the host directories with the right owner before compose would make them root's.
+name: code-analyzer-sandbox
+
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  init: true
+  restart: unless-stopped
+
+services:
+  analyzer:
+    <<: *hardened
+    build:
+      context: ../..
+      dockerfile: deploy/sandbox/Dockerfile
+    image: code-analyzer-sandbox:latest
+    network_mode: none
+    user: "1000:1000"
+    mem_limit: 8g
+    pids_limit: 512
+    tmpfs: ["/tmp:size=1g"]
+    env_file: ["${MODEL_ENV:-${HOME}/.code-analyzer/model.env}"]
+    volumes:
+      - ${SANDBOX_HOME:-${HOME}/.code-analyzer-sandbox}/data:/data
+      - ${SANDBOX_HOME:-${HOME}/.code-analyzer-sandbox}/bridge:/bridge
+    depends_on: [bridge]
+
+  bridge:
+    <<: *hardened
+    image: caddy:2.10.2-alpine
+    user: "1000:1000"
+    # The image's caddy binary carries the file capability cap_net_bind_service; without it in
+    # the bounding set, exec fails with EPERM.  It binds no port below 1024 here.
+    cap_add: [NET_BIND_SERVICE]
+    tmpfs: ["/tmp"]
+    environment:
+      XDG_DATA_HOME: /tmp
+      XDG_CONFIG_HOME: /tmp
+      MODEL_GATEWAY: ${MODEL_GATEWAY:-192.168.5.34:8787}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${SANDBOX_HOME:-${HOME}/.code-analyzer-sandbox}/bridge:/bridge
+    ports: ["127.0.0.1:8766:8766"]

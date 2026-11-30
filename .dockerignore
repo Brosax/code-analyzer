@@ -1,0 +1,14 @@
+.git
+.venv
+.claude
+.pytest_cache
+.freebuff
+**/__pycache__
+*.egg-info
+build
+dist
+runs
+code-analyzer-reports
+datas
+plugin_version
+trusted-firmware-m

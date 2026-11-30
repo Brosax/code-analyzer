@@ -1,0 +1,35 @@
+# The bridge: the only process that touches both the network and the sandbox's sockets.
+# It runs in its own container (compose.yaml), not in the bench gateway's Caddyfile.
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+# Sandbox -> model.  Only the LiteLLM API passes; every other path on the gateway (the hermes
+# sites, the host's own code-analyzer page, ...) is refused here, before it leaves.
+http:// {
+	bind unix//bridge/model.sock
+	handle /litellm/* {
+		reverse_proxy {$MODEL_GATEWAY} {
+			header_up Host {upstream_hostport}
+			flush_interval -1
+			transport http {
+				read_timeout 30m
+			}
+		}
+	}
+	handle {
+		respond "the sandbox may reach /litellm/ only" 403
+	}
+}
+
+# Host -> the sandbox's page (published on the host's 127.0.0.1:8766 only).
+http://:8766 {
+	reverse_proxy unix//bridge/web.sock {
+		flush_interval -1
+		transport http {
+			read_timeout 30m
+		}
+	}
+}
