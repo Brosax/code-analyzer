@@ -177,6 +177,18 @@ def test_an_empty_answer_is_a_host_failure_and_is_never_cached(workspace: Worksp
     assert Store(workspace.index_path).pv("PV-0001")["ai"]["verdict"] == "CONFIRMED"
 
 
+def test_a_leak_decided_at_the_closing_brace_is_grounded_by_the_whole_line() -> None:
+    """Juliet: the second look confirmed a leak and quoted "}" -- the line where the function returns without
+    freeing.  Too short to search for, but it is exactly the line the claim points at."""
+    from code_analyzer.evidence.grounding import Shown, ground  # noqa: PLC0415
+    shown = Shown("a.c", {29: "    data = malloc(100);", 36: "}"})
+    check = {"sfr_ids": set(), "levels": set(), "categories": set()}
+    assert ground({"line": 36, "evidence_quote": "}"}, shown, **check).grounded
+    assert not ground({"line": 29, "evidence_quote": "}"}, shown, **check).grounded     # not that line's text
+    assert not ground({"line": 36, "evidence_quote": ""}, shown, **check).grounded
+    assert not ground({"line": 36, "evidence_quote": "free"}, shown, **check).grounded   # short and not the line
+
+
 # -- relevance -------------------------------------------------------------------------------------
 
 def test_t1_verifies_entries_and_t2_looks_at_unflagged_sfr_code(workspace: Workspace) -> None:

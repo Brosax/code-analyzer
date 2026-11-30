@@ -397,6 +397,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
         (re.compile(rf"/api/e/({_ID})/exports/(E\d+)/({_ID})"), "download"),
         (re.compile(rf"/api/e/({_ID})/coverage"), "coverage"),
         (re.compile(rf"/api/e/({_ID})/conclusion"), "conclusion"),
+        (re.compile(rf"/api/e/({_ID})/conclusion\.md"), "conclusion_md"),
         (re.compile(rf"/api/e/({_ID})/diff"), "diff"),
     ]
     routes_post: list[tuple[re.Pattern[str], str]] = [
@@ -587,6 +588,16 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
 
         def get_conclusion(self, evaluation: str, *, query: dict[str, str]) -> None:
             self._json(200, {"conclusion": app.conclusion(app.workspace(evaluation))})
+
+        def get_conclusion_md(self, evaluation: str, *, query: dict[str, str]) -> None:
+            workspace = app.workspace(evaluation)
+            result = app.conclusion(workspace)
+            if not result.get("ready"):
+                raise HttpError(409, "there is no conclusion yet; the tools have not run")
+            text = conclusion.to_markdown(result, evaluation, source=str(workspace.evaluation.get("source") or ""),
+                                          at=time.strftime("%Y-%m-%d %H:%M"))
+            self._send(200, text.encode("utf-8"), "text/markdown; charset=utf-8", {
+                "Content-Disposition": f'attachment; filename="{evaluation}-conclusion.md"'})
 
         def get_diff(self, evaluation: str, *, query: dict[str, str]) -> None:
             head = app.workspace(evaluation)

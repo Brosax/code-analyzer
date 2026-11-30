@@ -58,8 +58,11 @@ def verdict_schema(*, sfr_ids: list[str], levels: list[str], categories: list[st
     }
     if allow_need:
         properties["need"] = {"type": "array", "items": {"type": "string"}, "maxItems": MAX_NEED}
+    # The three the conclusion page needs are required: left optional, the model filled the level and the
+    # summary and never once the fix (Juliet, 20 verdicts).  FALSE_POSITIVE answers "none" and two short notes.
     return {"type": "object", "additionalProperties": False, "properties": properties,
-            "required": ["verdict", "confidence", "decisive_line", "evidence_quote", "rationale"]}
+            "required": ["verdict", "confidence", "decisive_line", "evidence_quote", "rationale",
+                         "level_suggestion", "summary_zh", "fix_zh"]}
 
 
 def findings_schema(*, sfr_ids: list[str], levels: list[str], allow_need: bool) -> dict[str, Any]:
@@ -105,9 +108,10 @@ Answer with one JSON object and nothing else:
 - rationale: at most five sentences, in English, naming the value or check that decides it.
 - optional: exploit_note (who could trigger it, per the attacker model), category_suggestion,
   sfr (the SFR ids it bears on){need}.
-- unless the verdict is FALSE_POSITIVE, also give level_suggestion (how serious the defect is, one of the
-  allowed levels), summary_zh (one sentence in Simplified Chinese saying what is wrong, for a reader who has
-  not seen the code) and fix_zh (one sentence in Simplified Chinese saying how to fix it).
+- level_suggestion: how serious the defect is, one of the allowed levels ("none" for FALSE_POSITIVE).
+- summary_zh: one sentence in Simplified Chinese saying what is wrong, for a reader who has not seen the code
+  (for FALSE_POSITIVE: why it is not a defect).
+- fix_zh: one sentence in Simplified Chinese saying how to change the code to fix it (for FALSE_POSITIVE: "无需修改").
 Your verdict is advice to an evaluator; it never removes an entry from the list.""",
     "findings": """## Your answer
 Answer with one JSON object and nothing else: {{"findings": [...]}}.  Each finding:

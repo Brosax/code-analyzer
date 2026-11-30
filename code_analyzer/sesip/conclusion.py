@@ -157,7 +157,10 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
             dismissed.append(_item(row, members, sfr_titles, bucket, by="analyst"))
         elif verdict == "FALSE_POSITIVE":
             dismissed.append(_item(row, members, sfr_titles, bucket, by="ai"))
-            ai_ruled_out[str(row["path"])] += 1
+            if bucket != "low":
+                # A hint below the list threshold never blocks "clear" when nobody read it, so it must
+                # not block it because the AI read it and said no.
+                ai_ruled_out[str(row["path"])] += 1
         elif bucket == "low":
             low.append((str(row.get("family") or ""), str(row["path"])))
         else:
@@ -339,7 +342,7 @@ def _parts(workspace: Workspace, reviews: list[dict[str, Any]], functions: dict[
             if unconfirmed[path]:
                 why.append(f"AI 提出的 {unconfirmed[path]} 个疑点复核后未确认")
             if ai_ruled_out[path]:
-                why.append(f"{ai_ruled_out[path]} 条工具告警只由 AI 判为不成立")
+                why.append(f"{ai_ruled_out[path]} 条达到清单阈值的工具告警只由 AI 判为不成立")
             if not tools:
                 why.append("静态工具没能分析这个文件")
             state = "partial" if why else "clear"
@@ -455,3 +458,60 @@ def load_manifest(workspace: Workspace) -> tuple[dict[str, Any] | None, list[dic
     except (OSError, ValueError):
         return None, None, run_dir
     return manifest, [item for item in inventory or [] if isinstance(item, dict)], run_dir
+
+
+LEVEL_ZH = {"high": "高", "medium": "中", "unrated": "待定级", "low": "低"}
+STATE_ZH = {"clear": "已查", "partial": "部分检查", "tools_only": "仅工具", "unchecked": "未检查"}
+
+
+def to_markdown(result: dict[str, Any], name: str, *, source: str = "", at: str = "") -> str:
+    """The conclusion as a document to hand on: the same three sections, nothing the page does not say."""
+    lines = [f"# 代码审查结论：{name}", ""]
+    if source or at:
+        lines += [" · ".join(part for part in (f"源码 `{source}`" if source else "", at) if part), ""]
+    lines += [result.get("headline", ""), ""]
+    if result.get("ai") == "none":
+        lines += ["> AI 没有运行，以下只有静态工具的结果。", ""]
+    elif result.get("ai") == "partial":
+        lines += ["> AI 审查没有全部完成，“未发现风险”一节因此不完整。", ""]
+    lines += ["## 有风险", ""]
+    if not result["risks"]:
+        lines += ["没有达到清单阈值的风险。", ""]
+    for index, risk in enumerate(result["risks"], 1):
+        where = f"`{risk['path']}:{risk['line']}`" + (f" · `{risk['function']}()`" if risk["function"] else "")
+        lines += [f"### {index}. [{LEVEL_ZH.get(risk['level'], risk['level'])}] {risk['title']}（{risk['pv_id']}）", "",
+                  f"- 位置：{where}",
+                  f"- 原因（{'AI' if risk['reason_from'] == 'ai' else '工具'}）：{risk['reason']}"]
+        if risk["sfr"]:
+            lines.append(f"- SESIP：{'、'.join(risk['sfr'])}")
+        if risk["fix"]:
+            lines.append(f"- 建议{'（AI）' if risk['fix_from'] == 'ai' else '（通用）'}：{risk['fix']}")
+        lines += [f"- 依据：{risk['basis']}", ""]
+    if result["dismissed"]:
+        lines += [f"另有 {len(result['dismissed'])} 条工具告警被判为不成立，没有列在上面：", ""]
+        lines += [f"- `{d['path']}:{d['line']}` {d['title']}（{'AI' if d['dismissed_by'] == 'ai' else '人工'}判定，{d['pv_id']}）"
+                  for d in result["dismissed"]]
+        lines.append("")
+    lines += ["## 未发现风险", "",
+              "只有工具分析过、AI 把每个函数都看过、并且没有任何未决问题的文件，才算“已查”。", "",
+              "| 状态 | 文件 | 说明 |", "|---|---|---|"]
+    for part in result["parts"]:
+        if part["state"] == "risk":
+            continue
+        note = (f"{' + '.join(part['tools'])} + AI，{part['functions']} 个函数全部看过" if part["state"] == "clear"
+                else "；".join(x for x in (f"AI 看过 {part['looked']}/{part['functions']} 个函数" if part["functions"] else "",
+                                          part["why"]) if x))
+        lines.append(f"| {STATE_ZH[part['state']]} | `{part['path']}` | {note} |")
+    for other in result["other_files"]:
+        kind = "二进制文件" if other["kind"] == "binary" else "其他文件"
+        lines.append(f"| {'未检查' if other['kind'] == 'binary' else '未分析'} | {other['count']} 个{kind} | {other['why']} |")
+    lines += ["", "## 可以优化", ""]
+    if not result["improve"]:
+        lines.append("没有低于阈值的提示。")
+    for group in result["improve"]:
+        where = (f"分布在 {group['files']} 个文件，最多的是 `{group['top_file']}`" if group["files"] > 1
+                 else f"在 `{group['top_file']}`")
+        lines.append(f"- {group['count']} 处{group['title']}：{where}" + (f"。{group['fix']}" if group["fix"] else ""))
+    lines += ["", "## 分析情况", ""] + [f"- {note}" for note in result["notes"]]
+    return "\n".join(lines) + "\n"
+

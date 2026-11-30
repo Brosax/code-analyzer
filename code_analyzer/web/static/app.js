@@ -946,7 +946,8 @@ function drawConclusion() {
     section('可以优化', [improve.length ? improve : h('p', { class: 'muted' }, '没有低于阈值的提示。'), more('improve', c.improve.length, 20)]),
     h('div', { class: 'concl-foot' },
       h('div', { class: 'small muted' }, h('b', null, '分析情况：'), c.notes.join(' ')),
-      h('div', { class: 'row center' }, button('导出清单…', () => { S.exportOpen = true; setTab('list'); }),
+      h('div', { class: 'row center' },
+        h('a', { class: 'btn', href: ep('/conclusion.md'), download: `${S.id}-conclusion.md` }, '导出结论'),
         button('查看全部明细', () => setTab('list')))));
 }
 

@@ -209,3 +209,70 @@ def test_a_look_by_another_model_is_not_counted_as_done(workspace: Workspace, mo
     assert lens_job.make_plan(context, depth="full", model="qwen").targets == []          # same model: all paid for
     again = lens_job.make_plan(context, depth="full", model="another-model")
     assert len(again.targets) == looks + 1
+
+
+def test_the_conclusion_can_be_handed_on_as_a_document(workspace: Workspace) -> None:
+    result = build(workspace)
+    text = conclusion.to_markdown(result, "demo", source="/src/demo", at="2026-11-30 14:00")
+    assert text.startswith("# 代码审查结论：demo\n") and "## 有风险" in text and "## 未发现风险" in text
+    assert "## 可以优化" in text and "## 分析情况" in text
+    assert "### 1. [高] 缓冲区可能越界（PV-0001）" in text and "`a.c:" in text
+    assert "> AI 没有运行" in text and "| 仅工具 | `boot.c` |" in text
+    app = App(Settings(data_root=workspace.root.parent))
+    httpd = _serve(app)
+    try:
+        status, headers, payload = Client(app).request("GET", f"/api/e/{workspace.root.name}/conclusion.md")
+        assert status == 200 and headers["content-type"].startswith("text/markdown")
+        assert "attachment" in headers["content-disposition"] and payload.decode().startswith("# 代码审查结论")
+    finally:
+        httpd.shutdown()
+
+
+class _Rows:
+    """Just enough of the index for conclusion.build: the list rows, and no clusters beside them."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.db = self
+
+    def execute(self, *_args: Any) -> list[Any]:
+        return []
+
+    def all_pvs(self) -> list[dict[str, Any]]:
+        return self.rows
+
+    def cluster_members(self, _cluster: str) -> list[dict[str, Any]]:
+        return [{"message": "tool message"}]
+
+    def counts(self) -> dict[str, int]:
+        return {"findings": len(self.rows), "clusters": len(self.rows)}
+
+    def triage_counts(self) -> dict[str, int]:
+        return {"listed": len(self.rows)}
+
+
+@pytest.mark.parametrize(("row", "state"), [
+    # below the threshold: unread it would sit under 可以优化 and block nothing, so refuted it blocks nothing
+    ({"level_basis": "unmapped", "level": "unmapped", "proposed_level": "information"}, "clear"),
+    # at the threshold: only the AI said no, and a certificate cannot rest on that alone
+    ({"level_basis": "native-exact", "level": "error", "proposed_level": ""}, "partial"),
+])
+def test_only_a_listed_level_entry_the_ai_ruled_out_keeps_a_file_from_clear(
+        tmp_path: Path, row: dict[str, Any], state: str) -> None:
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "a.c").write_text("int f(void) { return 0; }\n", encoding="utf-8")
+    ws = Workspace.create_at(tmp_path / "eval", source)
+    active.select_builtin(ws, "generic-sesip")
+    ws.ledger.append("ai_review", tier="T2", key="a.c::f", lens="memory", review_key="k1", path="a.c", function="f",
+                     status="done", claims=0, claims_grounded=0)
+    pv = {"pv_id": "PV-0001", "partition": "unmapped", "path": "a.c", "function": "f", "line_start": 1,
+          "line_end": 1, "family": "buffer", "cluster_id": "K1", "tools": ["flawfinder"], "priority": 5,
+          "status": "open", "origin": "tool", "sfr": [],
+          "ai": {"verdict": "FALSE_POSITIVE", "rationale": "the length is checked on line 1"}, **row}
+    manifest = {"tools": {"cppcheck": {"status": "completed", "units": [
+        {"status": "completed", "valid_report": True, "input_files": ["a.c"]}]}}}
+    result = conclusion.build(ws, _Rows([pv]), active.active_profile(ws), functions={"a.c": ["f"]},  # type: ignore[arg-type]
+                              manifest=manifest, inventory=[{"path": "a.c", "is_header": False}])
+    assert result["risks"] == [] and [d["dismissed_by"] for d in result["dismissed"]] == ["ai"]
+    assert part(result, "a.c")["state"] == state
