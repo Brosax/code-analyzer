@@ -154,6 +154,7 @@ ES: dict[str, Any] = {
     "栈上分配的大小没有上限": "Reserva en la pila sin límite",
     "给栈上分配的长度加上限，或改用固定大小的缓冲区。": "Poner un límite a la reserva en la pila, o usar un búfer de tamaño fijo.",
     "其他编码规范提示": "Otras indicaciones de estilo de código",
+    "同一处另有 {n} 条同类告警（{tools}，第 {lines} 行）": "{n} alerta(s) más del mismo tipo en este punto ({tools}, línea {lines})",
     "这个工具解析不了这段代码": "la herramienta no puede analizar este código",
     "已自动给 {tool} 补上构建上下文": "Contexto de compilación de {tool} completado automáticamente",
     "（只用了源码树自己能证明的项）": " (solo lo que el propio árbol de fuentes demuestra)",

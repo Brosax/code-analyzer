@@ -180,11 +180,12 @@ def plan(*, pvs: list[dict[str, Any]], code: CodeIndex, profile: Profile, review
     tsfi = profile.data.get("tsfi", [])
     candidates: dict[tuple[str, str], Target] = {}
 
-    def consider(function: Function, lens: lens_mod.Lens, score: float, reason: str, sfr_id: str) -> None:
+    def consider(function: Function, lens: lens_mod.Lens, score: float, reason: str, sfr_id: str, *,
+                 even_if_alarmed: bool = False) -> None:
         module = profile.module_of(function.path)
         if module is None or (module_focus and module != module_focus):
             return
-        if alarmed(function, lens.rule_families):
+        if alarmed(function, lens.rule_families) and not even_if_alarmed:
             return
         key = (function.key, lens.id)
         target = candidates.get(key)
@@ -233,7 +234,10 @@ def plan(*, pvs: list[dict[str, Any]], code: CodeIndex, profile: Profile, review
     if depth == "full":
         for function in functions:
             for general in GENERAL_LENSES:
-                consider(function, lens_mod.get(lens or general), FULL_SCORE, "every function is read (full review)", "")
+                # Even where a tool alarmed: with splint working nearly every function carries some alarm in
+                # a memory family, and the look that had found an uninitialised read was skipped for it.
+                consider(function, lens_mod.get(lens or general), FULL_SCORE, "every function is read (full review)",
+                         "", even_if_alarmed=True)
     per_unit: dict[str, list[Target]] = {}
     for target in sorted(candidates.values(), key=lambda t: (-t.score, t.path, t.line_start, t.lens)):
         per_unit.setdefault(target.key, []).append(target)

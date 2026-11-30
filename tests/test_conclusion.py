@@ -322,3 +322,44 @@ def test_an_ungraded_tidiness_hint_is_neither_verified_nor_a_risk(tmp_path: Path
     normal = relevance.plan(pvs=[hint, leak], code=Code(), profile=active.active_profile(ws),  # type: ignore[arg-type]
                             reviewed=set(), depth="normal")
     assert {t.key for t in normal.targets if t.tier == "T1"} == {"PV-0001", "PV-0002"}   # an evaluator's review still does
+
+
+def test_several_tools_on_one_defect_are_one_row(tmp_path: Path) -> None:
+    """With splint working, one overflow was five rows (cppcheck, flawfinder, splint x3)."""
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "a.c").write_text("int f(void) { return 0; }\n", encoding="utf-8")
+    ws = Workspace.create_at(tmp_path / "eval", source)
+    active.select_builtin(ws, "generic-sesip")
+    base = {"partition": "main", "path": "a.c", "function": "f", "line_end": 1, "family": "buffer", "status": "open",
+            "origin": "tool", "sfr": [], "priority": 5, "cluster_id": "K", "proposed_level": ""}
+    rows = [
+        {**base, "pv_id": "PV-0001", "line_start": 3, "tools": ["splint"], "level_basis": "native-exact",
+         "level": "warning", "ai": {"verdict": "CONFIRMED", "rationale": "100 bytes into 50"}},
+        {**base, "pv_id": "PV-0002", "line_start": 5, "tools": ["cppcheck"], "level_basis": "native-exact",
+         "level": "error", "ai": {"verdict": "FALSE_POSITIVE", "rationale": "no"}},           # disputed, high
+        {**base, "pv_id": "PV-0003", "line_start": 9, "tools": ["flawfinder"], "level_basis": "native-exact",
+         "level": "warning", "ai": None},
+        {**base, "pv_id": "PV-0004", "line_start": 9, "tools": ["cppcheck"], "level_basis": "native-exact",
+         "level": "error", "ai": None, "function": "g"},                                       # another function
+    ]
+    result = conclusion.build(ws, _Rows(rows), active.active_profile(ws), functions={"a.c": ["f", "g"]},  # type: ignore[arg-type]
+                              manifest={"tools": {}}, inventory=[{"path": "a.c", "is_header": False}])
+    by_function = {risk["function"]: risk for risk in result["risks"]}
+    assert set(by_function) == {"f", "g"} and result["counts"]["high"] == 2
+    merged = by_function["f"]
+    # the confirmed member speaks, at the highest level any member has, and is not "disputed"
+    assert (merged["pv_id"], merged["level"], merged["disputed"], merged["verdict"]) == ("PV-0001", "high", False, "CONFIRMED")
+    assert [also["pv_id"] for also in merged["also"]] == ["PV-0003", "PV-0002"]
+    assert "同一处另有 2 条同类告警" in merged["basis"] and "cppcheck" in merged["basis"]
+    assert by_function["g"]["also"] == []
+
+
+def test_a_full_review_reads_a_function_even_where_a_tool_alarmed(workspace: Workspace) -> None:
+    """a.c::copy carries a tool alarm in a memory family; the normal plan leaves the memory lens to T1,
+    the full plan still reads it -- the look that finds what the alarm was not about."""
+    context = lens_job.setup(workspace)
+    normal = {(t.key, t.lens) for t in lens_job.make_plan(context).targets if t.tier == "T2"}
+    full = {(t.key, t.lens) for t in lens_job.make_plan(context, depth="full").targets if t.tier == "T2"}
+    assert ("a.c::copy", "memory") not in normal
+    assert {("a.c::copy", "memory"), ("a.c::copy", "error-path")} <= full

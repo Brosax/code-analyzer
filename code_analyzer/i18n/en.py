@@ -152,6 +152,7 @@ EN: dict[str, Any] = {
     "栈上分配的大小没有上限": "Unbounded stack allocation",
     "给栈上分配的长度加上限，或改用固定大小的缓冲区。": "Put an upper bound on the stack allocation, or use a fixed-size buffer.",
     "其他编码规范提示": "Other coding-style hints",
+    "同一处另有 {n} 条同类告警（{tools}，第 {lines} 行）": "{n} more alert(s) of the same kind at this place ({tools}, line {lines})",
     "这个工具解析不了这段代码": "the tool cannot parse this code",
     "已自动给 {tool} 补上构建上下文": "Build context for {tool} filled in automatically",
     "（只用了源码树自己能证明的项）": " (only what the source tree itself proves)",

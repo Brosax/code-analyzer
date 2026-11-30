@@ -196,6 +196,7 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
             open_on[str(row["path"])] += 1
             if verdict == "UNCERTAIN":
                 uncertain_on[str(row["path"])] += 1
+    risks = _merge_same(risks, lang)
     risks.sort(key=lambda r: (_BUCKET_ORDER[r["level"]], _VERDICT_ORDER.get(r["verdict"], 2), -r["priority"],
                               r["path"], r["line"]))
 
@@ -269,6 +270,31 @@ class _Words:
 
 
 # -- entries ------------------------------------------------------------------------------------
+def _merge_same(risks: list[dict[str, Any]], lang: str) -> list[dict[str, Any]]:
+    """One row per defect.  Three tools reporting the same kind of thing in the same function are one item:
+    the member with the firmest verdict speaks, at the highest level any member has, and the others are
+    named in its basis (and kept, with their own numbers, in the full list)."""
+    groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for risk in risks:
+        where = risk["function"] or str(risk["line"])     # at file scope only the same line is the same place
+        groups.setdefault((risk["path"], where, risk["title"]), []).append(risk)
+    out = []
+    for members in groups.values():
+        members.sort(key=lambda r: (r["disputed"], _VERDICT_ORDER.get(r["verdict"], 2), _BUCKET_ORDER[r["level"]],
+                                    -r["priority"], r["line"]))
+        main, rest = members[0], members[1:]
+        main["level"] = min((r["level"] for r in members), key=lambda level: _BUCKET_ORDER[level])
+        main["also"] = [{"pv_id": r["pv_id"], "line": r["line"], "tools": r["tools"], "verdict": r["verdict"],
+                         "origin": r["origin"]} for r in rest]
+        if rest:
+            tools = sorted({tool for r in rest for tool in (r["tools"] or (["AI"] if r["origin"] == "ai" else []))})
+            lines = sorted({r["line"] for r in rest})
+            main["basis"] += tr(lang, "；") + tr(lang, "同一处另有 {n} 条同类告警（{tools}，第 {lines} 行）", n=len(rest),
+                                               tools=join(lang, tools), lines=join(lang, [str(n) for n in lines]))
+        out.append(main)
+    return out
+
+
 def _level_buckets(profile: Profile) -> dict[str, str]:
     levels = sorted(profile.data.get("level", []), key=lambda item: -int(item.get("rank", 0)))
     minimum = str((profile.data.get("advanced") or {}).get("pv_min_level") or "")
@@ -341,6 +367,7 @@ def _item(row: dict[str, Any], members: list[dict[str, Any]], sfr_titles: dict[s
         "sfr": [sfr_titles.get(link["id"], link["id"]) for link in row.get("sfr") or []],
         "basis": basis, "verdict": verdict, "origin": "ai" if from_ai else "tool", "tools": tools,
         "priority": int(row.get("priority") or 0), "dismissed_by": by, "disputed": False, "ai_opinion": "",
+        "also": [],
         "ai_opinion_lang": "",
     }
 
