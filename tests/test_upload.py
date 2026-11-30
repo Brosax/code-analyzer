@@ -55,7 +55,7 @@ def _tar(files: dict[str, bytes], mode: str = "w:gz", *, links: dict[str, str] |
     return buffer.getvalue()
 
 
-def _upload(client: Client, data: bytes, filename: str, query: str = "confidentiality=public&profile=generic-sesip",
+def _upload(client: Client, data: bytes, filename: str, query: str = "confidentiality=public&profile=generic-sesip&review=off",
             **headers: str) -> tuple[int, dict]:
     status, _, payload = client.request("POST", f"/api/evaluations/upload?{query}", raw=data, headers={
         "Content-Type": "application/octet-stream", "X-Filename": quote(filename), **headers})
@@ -92,7 +92,7 @@ def test_a_tarball_of_loose_files_keeps_them_at_the_root_and_skips_links(server:
 
 
 def test_the_default_is_client_code(server: App) -> None:
-    status, created = _upload(Client(server), _zip({"a.c": b"int x;\n"}), "c.zip", query="")
+    status, created = _upload(Client(server), _zip({"a.c": b"int x;\n"}), "c.zip", query="review=off")
     assert status == 201 and Workspace(server.data_root / created["id"]).evaluation["confidentiality"] == "client"
 
 

@@ -28,7 +28,7 @@ const BLOCK_KIND = {
   event: '事件', job: '任务', summary: '清单', status: '标记', export: '导出', profile: '档案',
   user: '评估员', queued: '排队', agent: 'agent', tool: '工具', approval: '批准卡', error: '出错',
 };
-const JOB_KIND = { static: '跑工具', extract: '档案抽取', reindex: '重建清单', patch: '构建上下文补丁', review: 'AI 审查', compile_db: '编译数据库' };
+const JOB_KIND = { quick: '自动审查', static: '跑工具', extract: '档案抽取', reindex: '重建清单', patch: '构建上下文补丁', review: 'AI 审查', compile_db: '编译数据库' };
 const VERDICT = { CONFIRMED: '成立', LIKELY: '可能成立', UNCERTAIN: '无法判定', FALSE_POSITIVE: 'AI 认为误报', none: '未核实' };
 const DEPTH = { quick: '只核实清单条目（T1）', normal: '核实条目 + 查看无告警的 SFR 相关代码（T1 + T2）' };
 const JOB_STATUS = { running: '运行中', finished: '已完成', failed: '失败', stopped: '已停止' };
@@ -36,7 +36,7 @@ const WHY = { level: '等级', strong_sfr: '强 SFR 关联', tsfi_near: '靠近 
   engines_agree: '多引擎一致', build_aware: '构建感知' };
 const TOOLS = ['cppcheck', 'flawfinder', 'splint'];
 const ROLES = { security_target: 'Security Target', test_plan: '测试计划' };
-const TABS = ['list', 'evidence', 'profile', 'coverage', 'tasks'];
+const TABS = ['conclusion', 'list', 'evidence', 'profile', 'coverage', 'tasks'];
 const LAST_KEY = 'code-analyzer.lastEvaluation';
 const MAX_DOCUMENT = 64 * 1024 * 1024;
 const BLANK_FILTERS = { level: '', module: '', sfr: '', status: '', path: '', sort: 'priority' };
@@ -46,7 +46,7 @@ const S = {
   app: null,          // GET /api/state
   id: null,           // the open evaluation
   ev: null,           // GET /api/e/<id>
-  tab: 'list',
+  tab: 'conclusion',
   stream: null,
   blockIds: new Set(),
   jobStatus: new Map(),
@@ -318,7 +318,7 @@ function newEvalForm() {
   const radio = (value, text) => h('label', { class: 'check' },
     h('input', { type: 'radio', name: 'confidentiality', value, checked: value === 'client' }), text);
   const profiles = S.app.builtin_profiles || [];
-  const profile = selectEl(profiles.map((p) => [p, p]), profiles[0] || '', () => {});
+  const profile = selectEl(profiles.map((p) => [p, p]), profiles.includes('generic-sesip') ? 'generic-sesip' : profiles[0] || '', () => {});
   const carry = selectEl([['', '默认（新的构建上下文）'], ...(S.app.evaluations || []).map((e) => [e.id, `沿用 ${e.name}（路径改到新源码树）`])], '', () => {});
   const form = h('form', { class: 'stack', on: { submit: async (ev) => {
     ev.preventDefault();
@@ -359,8 +359,10 @@ function newEvalForm() {
     chosen),
   h('div', { class: 'field', role: 'radiogroup', 'aria-label': '机密性' }, '机密性',
     h('div', { class: 'row center' }, radio('client', CONF.client), radio('public', CONF.public))),
-  h('label', { class: 'field' }, '档案（内置，之后可在「档案」页更换或上传）', profile),
-  h('label', { class: 'field' }, '构建上下文（复评时沿用上一版本的，省去重新补丁）', carry),
+  h('details', null, h('summary', { class: 'small muted' }, '高级选项（一般不用改）'),
+    h('label', { class: 'field' }, '档案（内置，之后可在「档案」页更换或上传）', profile),
+    h('label', { class: 'field' }, '构建上下文（复评时沿用上一版本的，省去重新补丁）', carry)),
+  h('p', { class: 'small muted' }, '上传后会自动跑工具并让 AI 通读代码，完成后给出一页结论。'),
   h('div', null, submit), status);
   return form;
 }
@@ -468,6 +470,7 @@ async function openEval(id) {
     exportOpen: false, exportResult: null, pvId: null, pv: null, source: null, toml: '', tomlSha: '',
     tomlDirty: false, tomlError: '', docs: [], extractJob: '', blockIds: new Set(), jobStatus: new Map(),
     busy: false, live: null, typingAt: 0, approvalEls: new Map(), coverage: null, reviewPlan: null,
+    tab: 'conclusion', conclusion: null, concShow: { risks: 10, parts: 8, improve: 8, dismissed: 0 },
   });
   $('picker').hidden = true;
   $('workspace').hidden = false;
@@ -769,6 +772,7 @@ function openStream() {
     renderTop();
     if (S.tab === 'coverage') renderTab();
     else if (S.tab === 'list') refreshList();
+    else if (S.tab === 'conclusion') loadConclusion();
   });
   es.addEventListener('error', () => {
     if (es.readyState === EventSource.CLOSED && S.stream === es) toast('实时连接已断开；刷新页面可重新连接。');
@@ -788,6 +792,7 @@ function upsertJob(job) {
   S.jobStatus.set(job.id, job.status);
   renderTop();
   renderJobs();
+  if (S.tab === 'conclusion') conclusionProgress();
   if (was === 'running' && job.status !== 'running') {
     const text = `${JOB_KIND[job.kind] || job.kind} ${job.id}：${JOB_STATUS[job.status] || job.status}`;
     toast(job.status === 'failed' ? `${text}${job.error ? ` — ${job.error}` : ''}` : text, job.status === 'failed' ? 'error' : 'info');
@@ -811,7 +816,7 @@ function renderTab() {
   const panel = $('panel');
   panel.setAttribute('aria-labelledby', `tab-${S.tab}`);
   Object.assign(S, { listEls: null, acceptBtn: null, srcEl: null, jobsEl: null, runBtn: null });
-  ({ list: renderList, evidence: renderEvidence, profile: renderProfile, coverage: renderCoverage, tasks: renderTasks })[S.tab](panel);
+  ({ conclusion: renderConclusion, list: renderList, evidence: renderEvidence, profile: renderProfile, coverage: renderCoverage, tasks: renderTasks })[S.tab](panel);
 }
 
 function tabKeys(ev) {
@@ -825,6 +830,130 @@ function tabKeys(ev) {
 
 const noList = (message) => h('div', { class: 'empty' }, h('p', null, '还没有清单。'),
   h('p', { class: 'small' }, message), button('去跑工具', () => setTab('tasks'), 'btn primary'));
+
+// -- 结论 ---------------------------------------------------------------------------------------
+const LEVEL_ZH = { high: '高', medium: '中', unrated: '待定级', low: '低' };
+const PART_ZH = { clear: '已查', partial: '部分检查', tools_only: '仅工具', unchecked: '未检查' };
+const runningJob = () => (S.ev ? S.ev.jobs.find((j) => j.status === 'running') : null);
+
+function renderConclusion(panel) {
+  const progress = h('div', { id: 'concl-progress' });
+  const body = h('div', { id: 'concl-body', class: 'concl' }, S.conclusion ? null : h('p', { class: 'empty' }, '正在载入结论…'));
+  fill(panel, progress, body);
+  conclusionProgress();
+  if (S.conclusion) drawConclusion();
+  loadConclusion();
+}
+
+/** While a job runs, say what it is doing in one line; refresh the conclusion as results land. */
+function conclusionProgress() {
+  const box = $('concl-progress');
+  if (!box) return;
+  const job = runningJob();
+  if (!job) { fill(box); return; }
+  const last = job.progress && job.progress.length ? job.progress[job.progress.length - 1] : '';
+  fill(box, h('div', { class: 'concl-running', role: 'status' },
+    h('b', null, `${JOB_KIND[job.kind] || job.kind}进行中`), ` · 已用 ${fmtElapsed(job.elapsed_seconds)}`,
+    h('div', { class: 'small muted' }, progressZh(last)),
+    h('div', { class: 'small muted' }, '下面的结论会随着审查推进更新；完成前“未发现风险”一栏还不完整。')));
+  const now = Date.now();
+  if (now - (S.concAt || 0) > 15000) loadConclusion();
+}
+
+/** The job's own log lines are English and for the record; say the same thing in a few Chinese words. */
+function progressZh(line) {
+  let m = /(\d+)\/(\d+) reviewed/.exec(line);
+  if (m) return `AI 已完成 ${m[1]} / ${m[2]} 项审查`;
+  m = /plan: (\d+) entries to verify, (\d+) unit look/.exec(line);
+  if (m) return `AI 审查计划：复核 ${m[1]} 条工具告警，通读 ${m[2]} 个函数单元`;
+  if (/indexing functions/.test(line)) return '正在建立函数索引';
+  if (/^list:|run finished/.test(line)) return '工具分析完成，正在整理结果';
+  if (/AI review skipped/.test(line)) return 'AI 没有运行，只有工具结果';
+  return line ? `工具正在分析（${line.slice(0, 80)}）` : '正在启动';
+}
+
+async function loadConclusion() {
+  const id = S.id;
+  S.concAt = Date.now();
+  let res;
+  try { res = await api(ep('/conclusion')); } catch (e) { return; }
+  if (id !== S.id || S.tab !== 'conclusion') return;
+  S.conclusion = res.conclusion;
+  drawConclusion();
+}
+
+function drawConclusion() {
+  const box = $('concl-body');
+  const c = S.conclusion;
+  if (!box || !c) return;
+  if (!c.ready) {
+    fill(box, runningJob()
+      ? h('p', { class: 'empty' }, '工具正在分析，稍后这里会出现结论。')
+      : h('div', { class: 'empty' }, h('p', null, '还没有审查结果。'),
+        button('开始自动审查', startQuick, 'btn primary')));
+    return;
+  }
+  const n = c.counts;
+  const show = S.concShow;
+  const more = (key, total, step) => (total > show[key]
+    ? button(`展开其余 ${total - show[key]} 条`, () => { show[key] += step; drawConclusion(); }, 'btn small ghost') : null);
+  const stat = (value, label, sub) => h('div', { class: 'stat' }, h('div', { class: 'stat-label' }, label),
+    h('div', { class: 'stat-value' }, value, sub ? h('span', { class: 'small muted' }, ` ${sub}`) : null));
+  const kv = (k, v) => (v ? [h('span', { class: 'muted' }, k), h('span', null, v)] : []);
+  const loc = (r) => h('span', null, h('code', null, `${r.path}:${r.line}`), r.function ? [' · ', h('code', null, `${r.function}()`)] : null);
+  const risk = (r) => h('div', { class: 'concl-item' },
+    h('div', null, h('span', { class: `pill lv-${r.level}` }, LEVEL_ZH[r.level] || r.level), h('b', null, r.title), ' ',
+      button('明细', () => openPv(r.pv_id), 'btn small ghost')),
+    h('div', { class: 'concl-kv' }, kv('位置', loc(r)),
+      kv(r.reason_from === 'ai' ? '原因（AI）' : '原因（工具）', r.reason),
+      kv('SESIP', r.sfr.join('、')), kv(r.fix_from === 'ai' ? '建议（AI）' : '建议', r.fix), kv('依据', r.basis)));
+  const riskRows = c.risks.slice(0, show.risks).map(risk);
+  const dismissed = c.dismissed.length ? h('div', { class: 'small muted' },
+    `另有 ${c.dismissed.length} 条工具告警被判为不成立（AI ${n.dismissed_by_ai}，人工 ${n.dismissed_by_analyst}），没有列在上面。 `,
+    show.dismissed ? null : button('展开', () => { show.dismissed = 1; drawConclusion(); }, 'btn small ghost'),
+    show.dismissed ? h('ul', null, c.dismissed.map((d) => h('li', null, h('code', null, `${d.path}:${d.line}`), ` ${d.title} — `,
+      d.dismissed_by === 'ai' ? 'AI：' : '人工：', d.reason.slice(0, 200), ' ', button('明细', () => openPv(d.pv_id), 'btn small ghost')))) : null) : null;
+
+  const listed = c.parts.filter((p) => p.state !== 'risk');
+  const partRow = (p) => h('div', { class: 'concl-part' },
+    h('span', null, h('span', { class: `pill st-${p.state}` }, PART_ZH[p.state]), h('code', null, p.path)),
+    h('span', { class: 'small muted' }, p.state === 'clear'
+      ? `${p.tools.join(' + ')} + AI，${p.functions} 个函数全部看过`
+      : [p.functions ? `AI 看过 ${p.looked}/${p.functions} 个函数` : '', p.why].filter(Boolean).join('；')));
+  const other = c.other_files.map((o) => h('div', { class: 'concl-part' },
+    h('span', null, h('span', { class: `pill st-${o.kind === 'binary' ? 'unchecked' : 'other'}` }, o.kind === 'binary' ? '未检查' : '未分析'),
+      `${o.count} 个${o.kind === 'binary' ? '二进制文件' : '其他文件'}`, o.examples.length ? h('span', { class: 'small muted' }, `（如 ${o.examples.slice(0, 2).join('、')}）`) : null),
+    h('span', { class: 'small muted' }, o.why)));
+  const improve = c.improve.slice(0, show.improve).map((g) => h('div', null, `${g.count} 处${g.title}`,
+    h('span', { class: 'small muted' }, ` · ${g.files > 1 ? `分布在 ${g.files} 个文件，最多的是 ` : '在 '}`, h('code', null, g.top_file),
+      g.fix ? ` · ${g.fix}` : '')));
+
+  fill(box,
+    h('p', { class: 'concl-headline' }, c.headline),
+    c.ai === 'none' && !runningJob() ? h('p', { class: 'error-box' }, 'AI 没有运行，下面只有静态工具的结果。模型可用后可以 ',
+      button('重新运行自动审查', startQuick, 'btn small')) : null,
+    h('div', { class: 'stats' },
+      stat(n.high + n.medium + n.unrated, '有风险', [n.high ? `高 ${n.high}` : '', n.medium ? `中 ${n.medium}` : '', n.unrated ? `待定级 ${n.unrated}` : ''].filter(Boolean).join(' · ')),
+      stat(n.clear, '未发现风险', '个文件'),
+      stat(n.partial + n.tools_only + n.unchecked, '没查完或没法查', '个文件'),
+      stat(n.improve_kinds, '可以优化', `类，共 ${n.improve_items} 处`)),
+    section('有风险', [riskRows.length ? riskRows : h('p', { class: 'muted' }, '没有达到清单阈值的风险。'),
+      more('risks', c.risks.length, 20), dismissed]),
+    section('未发现风险', [
+      h('p', { class: 'small muted' }, '只有工具分析过、AI 把每个函数都看过、并且没有任何未决问题的文件，才算“已查”。'),
+      listed.length || other.length ? [listed.slice(0, show.parts).map(partRow), more('parts', listed.length, 40), other]
+        : h('p', { class: 'muted' }, '所有文件都有未处理的风险，见上面。')]),
+    section('可以优化', [improve.length ? improve : h('p', { class: 'muted' }, '没有低于阈值的提示。'), more('improve', c.improve.length, 20)]),
+    h('div', { class: 'concl-foot' },
+      h('div', { class: 'small muted' }, h('b', null, '分析情况：'), c.notes.join(' ')),
+      h('div', { class: 'row center' }, button('导出清单…', () => { S.exportOpen = true; setTab('list'); }),
+        button('查看全部明细', () => setTab('list')))));
+}
+
+async function startQuick() {
+  const res = await act(() => post(ep('/quick'), {}));
+  if (res) { toast('自动审查已开始', 'info'); loadEval(); }
+}
 
 // -- 清单 ---------------------------------------------------------------------------------------
 function renderList(panel) {

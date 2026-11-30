@@ -52,6 +52,30 @@ A non-2xx response carries `{"error": "<human sentence>"}`.
   A single top-level directory becomes the source root. The ledger records `source_uploaded` (archive name,
   sha256, sizes, skipped entries) right after `evaluation_created`. The id is the archive name reduced to
   `[A-Za-z0-9._-]` (`upload` when nothing is left) plus 8 hex digits.
+  Unless the query says `review=off`, the upload starts the automatic review at once (below) and the reply
+  carries its `"job"`. The default profile is `generic-sesip`.
+- `POST /api/e/<id>/quick` `{}` → `202 {"job": JobSummary}` (kind `quick`): the automatic review -- the static
+  tools, then the AI at depth `full` (every listed entry verified, every function read through the SFR lenses
+  that fit it or the two general ones), within 60 minutes of GPU time. The upload is the grant
+  (`review_granted`, by `upload (quick review)`). If the model cannot be used the job still finishes with the
+  tools' result and the ledger records `quick_review_skipped` with the reason.
+- `GET /api/e/<id>/conclusion` → `{"conclusion": {"ready": false}}` before the first tool run, else
+  `{"ready", "ai": "none"|"partial"|"complete", "headline", "counts", "risks": [Risk], "dismissed": [Risk],
+  "parts": [Part], "other_files": [...], "improve": [Group], "notes": [str]}` (sesip/conclusion.py; UI text is
+  Chinese and built server-side).
+  - Risk = `{"pv_id", "level": "high"|"medium"|"unrated", "title", "path", "line", "function", "reason",
+    "reason_from": "ai"|"tool", "fix", "fix_from": "ai"|"generic"|"", "sfr": [names], "basis", "verdict",
+    "origin", "dismissed_by": ""|"ai"|"analyst"}`. Levels come from the profile: its top level is `high`, the
+    others at or above `pv_min_level` are `medium`; an entry no rule graded takes the AI's or a proposed
+    rule's level.
+  - Part = one source file: `{"path", "state", "functions", "looked", "tools", "why"}`. `clear` -- the only
+    state that means "no risk found" -- needs a tool that really analysed the file, a finished AI look at
+    every function, and nothing open: an unfinished or failed look, an ungrounded answer, an AI claim its
+    second look did not confirm, or an entry only the AI ruled out all make it `partial`.
+  - Group = everything below the list threshold, by defect family: `{"family", "title", "fix", "count",
+    "files", "top_file"}`.
+  - Every cluster is in exactly one of risks / dismissed / improve; nothing is dropped.
+- `POST /api/e/<id>/review/plan|start` accept `"depth": "full"` as well as `quick` and `normal`.
 - `POST /api/evaluations` body `{"source": "<a tree under ~/.code-analyzer/sources>", "confidentiality", "profile"}`
   → `201 {"id": …}`: another evaluation of an already uploaded tree; any other path is 403.
 

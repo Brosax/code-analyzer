@@ -33,7 +33,7 @@ CATEGORIES = (
 MAX_FINDINGS = 8
 MAX_NEED = 3
 LIMITS = {"evidence_quote": 300, "rationale": 900, "exploit_note": 300, "message": 240, "detail": 600,
-          "symbol": 120}
+          "symbol": 120, "summary_zh": 200, "fix_zh": 200}
 
 
 def _enum(values: list[str]) -> dict[str, Any]:
@@ -52,6 +52,9 @@ def verdict_schema(*, sfr_ids: list[str], levels: list[str], categories: list[st
         "level_suggestion": _enum([*levels, "none"]),
         "category_suggestion": _enum([*categories, "none"]) if categories else {"type": "string"},
         "sfr": {"type": "array", "items": _enum(sfr_ids), "maxItems": 3},
+        # For the conclusion page, which is read in Chinese; never part of the judgement or its grounding.
+        "summary_zh": {"type": "string", "maxLength": LIMITS["summary_zh"]},
+        "fix_zh": {"type": "string", "maxLength": LIMITS["fix_zh"]},
     }
     if allow_need:
         properties["need"] = {"type": "array", "items": {"type": "string"}, "maxItems": MAX_NEED}
@@ -100,8 +103,11 @@ Answer with one JSON object and nothing else:
 - decisive_line: the one line number that decided the verdict, from the numbered lines shown.
 - evidence_quote: that line's code, copied exactly as shown (without its line number).
 - rationale: at most five sentences, in English, naming the value or check that decides it.
-- optional: exploit_note (who could trigger it, per the attacker model), level_suggestion, category_suggestion,
+- optional: exploit_note (who could trigger it, per the attacker model), category_suggestion,
   sfr (the SFR ids it bears on){need}.
+- unless the verdict is FALSE_POSITIVE, also give level_suggestion (how serious the defect is, one of the
+  allowed levels), summary_zh (one sentence in Simplified Chinese saying what is wrong, for a reader who has
+  not seen the code) and fix_zh (one sentence in Simplified Chinese saying how to fix it).
 Your verdict is advice to an evaluator; it never removes an entry from the list.""",
     "findings": """## Your answer
 Answer with one JSON object and nothing else: {{"findings": [...]}}.  Each finding:
@@ -194,7 +200,8 @@ def parse_verdict(text: str, *, sfr_ids: set[str], levels: set[str],
            "exploit_note": _str(value.get("exploit_note"), "exploit_note"),
            "level_suggestion": _choice(value.get("level_suggestion"), levels),
            "category_suggestion": _choice(value.get("category_suggestion"), categories),
-           "sfr": _sfr(value.get("sfr"), sfr_ids), "need": _need(value.get("need"))}
+           "sfr": _sfr(value.get("sfr"), sfr_ids), "need": _need(value.get("need")),
+           "summary_zh": _str(value.get("summary_zh"), "summary_zh"), "fix_zh": _str(value.get("fix_zh"), "fix_zh")}
     return out, ""
 
 

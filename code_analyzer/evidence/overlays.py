@@ -49,6 +49,7 @@ def ai_opinion(record: dict[str, Any]) -> dict[str, Any] | None:
             "rationale": verdict["rationale"], "exploit_note": verdict.get("exploit_note", ""),
             "level_suggestion": verdict.get("level_suggestion", ""),
             "category_suggestion": verdict.get("category_suggestion", ""), "sfr": verdict.get("sfr", []),
+            "summary_zh": verdict.get("summary_zh", ""), "fix_zh": verdict.get("fix_zh", ""),
             "lens": record.get("lens"), "lens_version": record.get("lens_version"), "model": record.get("model"),
             "prompt_sha256": record.get("prompt_sha256"), "job": record.get("job"), "at": record.get("at")}
 

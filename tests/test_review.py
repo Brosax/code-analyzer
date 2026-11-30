@@ -77,6 +77,7 @@ def verdict(value: str, line: int, quote: str, **extra: Any) -> dict[str, Any]:
 
 def run(workspace: Workspace, model: ModelClient, **kwargs: Any) -> dict[str, Any]:
     kwargs.setdefault("budget_seconds", 600)
+    kwargs.setdefault("retry_delays", ())      # tests never wait for a host to come back
     return lens_job.run(workspace, client=model, broker=Broker(resume_after=0), token=CancellationToken(),
                         job_id=kwargs.pop("job_id", "J1"), **kwargs)
 
@@ -137,6 +138,43 @@ def test_the_breaker_opens_after_three_transport_failures() -> None:
 
     summary = Engine(work, budget_seconds=1000).run([Task(f"t{i}", None) for i in range(6)])
     assert summary.by_status == {"failed": 3, "unscheduled": 3} and "circuit breaker" in summary.breaker
+
+
+def test_a_host_that_drops_out_for_a_moment_is_waited_for() -> None:
+    """A gateway restarting its backend refuses connections for seconds; that must not cost the rest of the job."""
+    calls: dict[str, int] = {}
+    waited: list[float] = []
+
+    def work(task: Task) -> Attempt:
+        calls[task.id] = calls.get(task.id, 0) + 1
+        if task.id == "t1" and calls["t1"] <= 2:
+            raise ModelError("SERVER", "HTTP 500: proxy error: Could not establish connection")
+        return Attempt("done", gpu_seconds=1)
+
+    summary = Engine(work, budget_seconds=1000, retry_delays=(5.0, 20.0), sleep=waited.append).run(
+        [Task(f"t{i}", None) for i in range(4)])
+    assert summary.by_status == {"done": 4} and not summary.breaker and calls["t1"] == 3
+    assert sum(waited) == 25.0
+    assert summary.planned == summary.started + summary.unscheduled
+
+    # a host that stays away still opens the breaker -- after the waits, not instead of them
+    def dead(task: Task) -> Attempt:
+        raise ModelError("TRANSPORT", "connection refused")
+
+    waited.clear()
+    gone = Engine(dead, budget_seconds=1000, retry_delays=(1.0,), sleep=waited.append).run(
+        [Task(f"t{i}", None) for i in range(5)])
+    assert gone.by_status == {"failed": 3, "unscheduled": 2} and "circuit breaker" in gone.breaker
+    assert sum(waited) == 3.0
+
+
+def test_an_empty_answer_is_a_host_failure_and_is_never_cached(workspace: Workspace) -> None:
+    empty = sse(delta(content="", finish_reason="stop"), USAGE)
+    model, transport = client(empty, reply(verdict("CONFIRMED", 6, "return tmp[4];")))
+    result = run(workspace, model, targets=["PV-0001"], retry_delays=(0.0,))
+    assert result["started"] == 1 and result["by_status"] == {"done": 1}      # retried, then answered
+    assert len(transport.requests) == 2
+    assert Store(workspace.index_path).pv("PV-0001")["ai"]["verdict"] == "CONFIRMED"
 
 
 # -- relevance -------------------------------------------------------------------------------------

@@ -41,9 +41,14 @@ def block(record: dict[str, Any]) -> dict[str, Any] | None:
                 "refs": {"call": record.get("call_id")}}
     if kind == "call_finished":
         reconciled = "（进程中断，重开时对账）" if record.get("reconciled") else ""
-        return {**base, "kind": "job", "title": f"工具结束 {record.get('call_id')}",
+        # In plain words first: "partial" and a non-zero exit code read as "it all failed", which they are not.
+        outcome = {"complete": "全部完成", "partial": "完成，有些文件个别工具没能分析（见结论页底部）",
+                   "failed": "失败", "interrupted": "被中断"}.get(str(record.get("status")), str(record.get("status")))
+        return {**base, "kind": "job", "title": f"工具结束 {record.get('call_id')}：{outcome}",
                 "detail": f"状态 {record.get('status')} · 退出码 {record.get('exit_code')}{reconciled}",
                 "refs": {"call": record.get("call_id")}}
+    if kind == "quick_review_skipped":
+        return {**base, "kind": "event", "title": "AI 没有运行，结论只有工具结果", "detail": str(record.get("reason") or "")}
     if kind == "index_built":
         return {**base, "kind": "summary", "title": "清单已更新",
                 "detail": (f"主分区 {record.get('partition_main', 0)} · 待核实 {record.get('partition_unmapped', 0)} · "

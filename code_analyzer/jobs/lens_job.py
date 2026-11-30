@@ -45,7 +45,7 @@ from ..evidence.store import Store
 from ..evidence.triage import SourceLines
 from ..evidence.workspace import Workspace, _atomic
 from ..model.broker import BACKGROUND, Broker
-from ..model.client import CancelToken, ModelClient, Reply
+from ..model.client import CancelToken, ModelClient, ModelError, Reply
 from ..persist import json_bytes
 from ..sesip import relevance
 from ..sesip.active import active_profile
@@ -53,8 +53,10 @@ from ..sesip.profile import Profile
 from .engine import Attempt, Engine, Summary, Task
 
 WINDOW_MARGIN = 512
-LOCAL_MAX_TOKENS = {"verdict": 700, "findings": 1400}   # the local model does not think (reasoning none)
+LOCAL_MAX_TOKENS = {"verdict": 950, "findings": 1400}   # the local model does not think (reasoning none)
 REQUEST_TIMEOUT = 600
+# A gateway whose backend restarts refuses connections for some seconds; wait that out before giving up.
+RETRY_DELAYS = (5.0, 20.0, 60.0)
 PROMOTE = ("CONFIRMED", "LIKELY")
 # Measured on the GPU host (probe, 2026-09-22): ~200 prompt tok/s cold, ~20 generated tok/s.
 PREFILL_TOK_S = 200.0
@@ -84,17 +86,21 @@ def setup(workspace: Workspace, *, cancelled: Callable[[], bool] = lambda: False
                  pvs, run_dir)
 
 
-def reviewed(workspace: Workspace) -> set[str]:
+def reviewed(workspace: Workspace, model: str = "") -> set[str]:
+    """Looks already paid for.  With ``model``, only that model's: another model is another reviewer, and
+    what it would say about the same code is not known from what the first one said."""
     return {str(r["review_key"]) for r in workspace.ledger.of("ai_review")
-            if r.get("status") in ("done", "cached") and r.get("review_key")}
+            if r.get("status") in ("done", "cached") and r.get("review_key")
+            and (not model or r.get("model") == model)}
 
 
 def make_plan(context: Setup, *, focus: dict[str, Any] | None = None, targets: list[str] | None = None,
-              depth: str = "normal", lens: str = "") -> relevance.Plan:
+              depth: str = "normal", lens: str = "", model: str = "") -> relevance.Plan:
     if lens:
         lens_mod.get(lens)  # raises for an unknown lens
     return relevance.plan(pvs=context.pvs, code=context.code, profile=context.profile,
-                          reviewed=reviewed(context.workspace), focus=focus, targets=targets, depth=depth, lens=lens)
+                          reviewed=reviewed(context.workspace, model), focus=focus, targets=targets, depth=depth,
+                          lens=lens)
 
 
 def estimate(workspace: Workspace, plan: relevance.Plan) -> tuple[float, str]:
@@ -139,14 +145,15 @@ def limits(client: ModelClient) -> tuple[int, dict[str, int]]:
 
 def run(workspace: Workspace, *, client: ModelClient, broker: Broker, token: CancellationToken, job_id: str,
         budget_seconds: float, focus: dict[str, Any] | None = None, targets: list[str] | None = None,
-        depth: str = "normal", lens: str = "", progress: Callable[[str], None] = lambda _l: None) -> dict[str, Any]:
+        depth: str = "normal", lens: str = "", progress: Callable[[str], None] = lambda _l: None,
+        retry_delays: tuple[float, ...] = RETRY_DELAYS) -> dict[str, Any]:
     stop = CancelToken()
     watcher = threading.Thread(target=_watch, args=(token, stop), daemon=True, name=f"review-stop-{job_id}")
     watcher.start()
     try:
         progress("indexing functions and the call graph")
         context = setup(workspace, cancelled=token.is_cancelled)
-        plan = make_plan(context, focus=focus, targets=targets, depth=depth, lens=lens)
+        plan = make_plan(context, focus=focus, targets=targets, depth=depth, lens=lens, model=client.endpoint.model)
         counts = plan.counts()
         progress(f"plan: {counts['T1']} entries to verify, {counts['T2']} unit look(s); skipped {plan.skipped or 0}")
         workspace.ledger.append("review_started", job=job_id, focus=plan.focus, depth=depth, lens=lens,
@@ -161,11 +168,14 @@ def run(workspace: Workspace, *, client: ModelClient, broker: Broker, token: Can
                      lines=SourceLines(workspace.source),
                      enums=(set(sfr_ids), set(levels), set(categories)), window=window, max_tokens=caps)
         # Grouped by lens so consecutive requests share the system prefix (the host's prompt cache).
-        ordered = sorted(plan.targets, key=lambda t: (t.tier != "T1", t.lens, -t.score, t.path, t.line_start))
+        # Listed entries first, then SFR-driven looks, then the general looks of a full review -- so a budget
+        # that runs out loses the least important work.
+        ordered = sorted(plan.targets, key=lambda t: (t.tier != "T1", t.score <= relevance.FULL_SCORE, t.lens,
+                                                      -t.score, t.path, t.line_start))
         tasks = [Task(f"t{i + 1:04d}", {"target": t}) for i, t in enumerate(ordered)]
         engine = Engine(lambda task: _work(state, task), budget_seconds=budget_seconds,
                         on_outcome=lambda task, attempt: _record(state, task, attempt),
-                        cancelled=token.is_cancelled, progress=progress)
+                        cancelled=token.is_cancelled, progress=progress, retry_delays=retry_delays)
         summary = engine.run(tasks)
     finally:
         stop.cancel("finished")
@@ -270,13 +280,16 @@ def _ask(state: _Run, request: prompt.Request) -> tuple[Reply, float, bool, str]
     key = hashlib.sha256(json_bytes({"lens": request.lens.id, "lens_sha": request.lens.sha256,
                                      "endpoint": state.client.endpoint.describe(), "body": body})).hexdigest()
     path = state.context.workspace.root / "aireview" / "cache" / f"{key}.json"
-    if path.is_file():
-        stored = json.loads(path.read_text(encoding="utf-8"))
+    stored = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+    if stored is not None and str(stored.get("text") or "").strip():
         return Reply(stored["text"], "", [], "stop", stored.get("usage", {}), 200, None, 0.0,
                      stored["prompt_sha256"]), 0.0, True, stored["prompt_sha256"]
     reply = state.broker.chat(state.client, BACKGROUND, stop=state.stop, messages=request.messages,
                               max_tokens=state.max_tokens[request.contract], response_format=fmt, timeout=REQUEST_TIMEOUT,
                               purpose=f"lens:{request.lens.id}")
+    if not reply.text.strip():
+        # A backend that died mid-request answers 200 with nothing in it: a host failure, not the model's answer.
+        raise ModelError("SERVER", "the model host returned an empty answer")
     if reply.finish_reason != "length":
         path.parent.mkdir(parents=True, exist_ok=True)
         _atomic(path, json_bytes({"text": reply.text, "usage": reply.usage, "prompt_sha256": reply.prompt_sha256}))
@@ -369,5 +382,7 @@ def _record(state: _Run, task: Task, attempt: Attempt) -> None:
             evidence_quote=finding["evidence_quote"], confidence=finding["confidence"],
             verdict=attempt.data["verdict"]["verdict"], decisive_line=decisive,
             line_text_sha=lines.line_text_sha(target.path, finding["line"]), sfr=finding["sfr"],
-            level_suggestion=finding["level_suggestion"], job=state.job_id)
+            level_suggestion=finding["level_suggestion"] or attempt.data["verdict"].get("level_suggestion", ""),
+            job=state.job_id, summary_zh=attempt.data["verdict"].get("summary_zh", ""), fix_zh=attempt.data["verdict"].get("fix_zh", ""),
+            rationale=attempt.data["verdict"].get("rationale", ""))
         state.promoted += 1

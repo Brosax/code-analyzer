@@ -11,6 +11,9 @@ T2 -- look: functions in the TOE that the profile ties to an SFR -- a TSFI
       verifies those); an unrelated alarm does not hide it.
       The evaluator can also name functions (``path::function`` or
       ``path:line``); they get the named lens, or the two general code lenses.
+      Depth ``full`` (the quick review of a small upload) adds every other
+      function in the TOE through the two general code lenses, ranked after
+      everything above, so "no risk found" can mean "every function was read".
 
 Every (unit, lens) pair carries the reasons it was chosen, so the coverage
 page can say why something was or was not looked at.  Re-review is keyed on
@@ -33,6 +36,7 @@ TSFI_DEPTH = 2
 MODULE_SCOPE_RADIUS = 30
 MAX_T2 = 2000
 GENERAL_LENSES = ("memory", "error-path")
+FULL_SCORE = 0.2          # below every SFR-driven look: a budget cut loses the general looks first
 
 
 @dataclass
@@ -217,6 +221,10 @@ def plan(*, pvs: list[dict[str, Any]], code: CodeIndex, profile: Profile, review
             for other in lens_mod.by_symbol(function.name):
                 if (function.key, other.id) not in candidates and other.applies(profile.data):
                     consider(function, other, 0.5, f"name matches the {other.id} lens vocabulary", "")
+    if depth == "full":
+        for function in functions:
+            for general in GENERAL_LENSES:
+                consider(function, lens_mod.get(lens or general), FULL_SCORE, "every function is read (full review)", "")
     per_unit: dict[str, list[Target]] = {}
     for target in sorted(candidates.values(), key=lambda t: (-t.score, t.path, t.line_start, t.lens)):
         per_unit.setdefault(target.key, []).append(target)

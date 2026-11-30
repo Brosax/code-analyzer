@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from ..aireview.code import CodeIndex
 from ..errors import UserError
 from ..evidence import overlays
 from ..evidence.analyze import carry_buildctx, ensure_index, evaluate, reindex
@@ -56,7 +57,7 @@ from ..model.client import ModelError, disabled_by_env
 from ..model.evaluation import client_for, local_endpoint, pin_local, public_allowed
 from ..model.probe import latest_probe
 from ..persist import json_bytes
-from ..sesip import active
+from ..sesip import active, conclusion
 from ..sesip.coverage import coverage
 from ..sesip.diff import compare
 from ..sesip.profile import BUILTINS
@@ -66,6 +67,7 @@ from .blocks import blocks
 
 BIND_HOST = "127.0.0.1"
 MAX_REVIEW_MINUTES = 240.0
+QUICK_REVIEW_MINUTES = 60.0      # the GPU time an upload's automatic review may use
 MAX_JSON = 1024 * 1024
 MAX_DOCUMENT = 64 * 1024 * 1024
 DOCX_LIMITS = {"unpacked": 200 * 1024 * 1024, "entries": 2000, "part": 50 * 1024 * 1024, "ratio": 100}
@@ -91,6 +93,7 @@ class App:
         self.broker = Broker()
         self._conversations: dict[str, Conversation] = {}
         self._deltas: dict[str, list[dict[str, Any]]] = {}
+        self._conclusions: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
         self.codec = _probed_codec(self.settings)
         self._lock = threading.Lock()
         self.sources = upload.sources_root(home())
@@ -169,14 +172,17 @@ class App:
         except BaseException:
             shutil.rmtree(unpacked.root, ignore_errors=True)
             raise
-        self.workspace(created["id"]).ledger.append("source_uploaded", **unpacked.record(filename))
-        return {**created, "files": unpacked.files, "bytes": unpacked.bytes, "skipped": unpacked.skipped}
+        workspace = self.workspace(created["id"])
+        workspace.ledger.append("source_uploaded", **unpacked.record(filename))
+        job = self.quick(workspace) if options.get("review") != "off" else None
+        return {**created, "files": unpacked.files, "bytes": unpacked.bytes, "skipped": unpacked.skipped,
+                "job": job.summary() if job else None}
 
     def _options(self, body: dict[str, Any]) -> tuple[str, str]:
         confidentiality = body.get("confidentiality") or "client"
         if confidentiality not in ("client", "public"):
             raise HttpError(400, "confidentiality must be client or public")
-        profile = str(body.get("profile") or "rt700-tp-v1.1")
+        profile = str(body.get("profile") or "generic-sesip")
         if profile not in BUILTINS:
             raise HttpError(400, f"unknown built-in profile {profile}")
         if body.get("buildctx_from"):
@@ -249,6 +255,65 @@ class App:
                          lens=str(arguments.get("lens") or ""), progress=lambda line: self.jobs.log(job, line))
             return 0
         return self.jobs.start(workspace.root.name, "review", work)
+
+    def quick(self, workspace: Workspace) -> Job:
+        """The upload's own review: the tools, then the AI reading every function, as one job.
+
+        Uploading is the grant for the AI time (recorded as such).  When the model cannot be used the
+        job still finishes with the tools' result, and the ledger says why the AI did not run."""
+        def work(job: Job) -> int:
+            def log(line: str) -> None:
+                self.jobs.log(job, line)
+
+            outcome = evaluate(workspace.source, eval_dir=workspace.root, tools=None, progress=log,
+                               cancellation=job.token)
+            job.call_id = outcome.call_id
+            if job.token.is_cancelled() or outcome.exit_code == 130:
+                return outcome.exit_code
+            available, reason = self.agent_available()
+            if available and not workspace.evaluation.get("model_pin"):
+                available, reason = False, "the model host could not be pinned when the code was uploaded"
+            if available:
+                try:
+                    client = client_for(workspace, self.settings, review=True)
+                    workspace.ledger.append("review_granted", budget_seconds=QUICK_REVIEW_MINUTES * 60,
+                                            by="upload (quick review)", job=job.id, arguments={"depth": "full"})
+                    lens_job.run(workspace, client=client, broker=self.broker, token=job.token, job_id=job.id,
+                                 budget_seconds=QUICK_REVIEW_MINUTES * 60, depth="full", progress=log)
+                    return outcome.exit_code
+                except (UserError, ModelError) as error:
+                    reason = getattr(error, "message", None) or str(error)
+            workspace.ledger.append("quick_review_skipped", job=job.id, reason=reason)
+            log(f"AI review skipped: {reason}")
+            return outcome.exit_code
+        return self.jobs.start(workspace.root.name, "quick", work)
+
+    def conclusion(self, workspace: Workspace) -> dict[str, Any]:
+        """The one-page conclusion, rebuilt only when the ledger or the index changed."""
+        key = workspace.root.name
+        try:
+            stamp = ((workspace.root / "ledger.jsonl").stat().st_size,
+                     workspace.index_path.stat().st_mtime_ns if workspace.index_path.exists() else 0)
+        except OSError:
+            stamp = (0, 0)
+        with self._lock:
+            cached = self._conclusions.get(key)
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+        manifest, inventory, run_dir = conclusion.load_manifest(workspace)
+        if manifest is None or run_dir is None or not index_current(workspace.index_path):
+            return {"ready": False}
+        code = CodeIndex.for_run(workspace, run_dir)
+        functions = {path: [f.name for f in items] for path, items in code.by_path.items()}
+        store = Store(workspace.index_path)
+        try:
+            result = conclusion.build(workspace, store, active.active_profile(workspace), functions=functions,
+                                      manifest=manifest, inventory=inventory)
+        finally:
+            store.close()
+        with self._lock:
+            self._conclusions[key] = (stamp, result)
+        return result
 
     def apply_patch(self, workspace: Workspace, patch_id: str, selected: list[int]) -> Job:
         def work(job: Job) -> int:
@@ -331,12 +396,14 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
         (re.compile(rf"/api/e/({_ID})/stream"), "stream"),
         (re.compile(rf"/api/e/({_ID})/exports/(E\d+)/({_ID})"), "download"),
         (re.compile(rf"/api/e/({_ID})/coverage"), "coverage"),
+        (re.compile(rf"/api/e/({_ID})/conclusion"), "conclusion"),
         (re.compile(rf"/api/e/({_ID})/diff"), "diff"),
     ]
     routes_post: list[tuple[re.Pattern[str], str]] = [
         (re.compile(r"/api/evaluations"), "create"),
         (re.compile(r"/api/evaluations/upload"), "upload"),
         (re.compile(rf"/api/e/({_ID})/run_tools"), "run_tools"),
+        (re.compile(rf"/api/e/({_ID})/quick"), "quick"),
         (re.compile(rf"/api/e/({_ID})/jobs/(J\d+)/stop"), "stop"),
         (re.compile(rf"/api/e/({_ID})/pvs/(PV-\d+)/status"), "status"),
         (re.compile(rf"/api/e/({_ID})/pvs/accept_proposed"), "accept"),
@@ -518,6 +585,9 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 if store is not None:
                     store.close()
 
+        def get_conclusion(self, evaluation: str, *, query: dict[str, str]) -> None:
+            self._json(200, {"conclusion": app.conclusion(app.workspace(evaluation))})
+
         def get_diff(self, evaluation: str, *, query: dict[str, str]) -> None:
             head = app.workspace(evaluation)
             base = app.workspace(query.get("against", ""))
@@ -667,6 +737,15 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 raise HttpError(409, str(error)) from None
             self._json(202, {"job": job.summary()})
 
+        def post_quick(self, evaluation: str) -> None:
+            """Run the tools and the full AI review again (e.g. after the model host came back)."""
+            self._json_body()
+            try:
+                job = app.quick(app.workspace(evaluation))
+            except UserError as error:
+                raise HttpError(409, str(error)) from None
+            self._json(202, {"job": job.summary()})
+
         def post_stop(self, evaluation: str, job_id: str) -> None:
             self._json_body()
             self._json(200, {"job": app.jobs.stop(evaluation, job_id).summary()})
@@ -760,7 +839,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             focus = body.get("focus") if isinstance(body.get("focus"), dict) else {}
             return {"focus": {k: str(focus[k]) for k in ("sfr", "module", "partition") if focus.get(k)},
                     "targets": [str(t) for t in body.get("targets") or [] if isinstance(t, str)][:200],
-                    "depth": "quick" if body.get("depth") == "quick" else "normal",
+                    "depth": body.get("depth") if body.get("depth") in ("quick", "full") else "normal",
                     "lens": str(body.get("lens") or ""), "budget_minutes": body.get("budget_minutes"),
                     "channel": "public" if body.get("channel") == "public" else "local"}
 

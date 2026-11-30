@@ -44,6 +44,8 @@ def rows(workspace: Workspace, lines: SourceLines, canonical: Callable[[Any], st
             "evidence_context": "ai-review", "category": record["category"], "confidence": record.get("confidence"),
             "symbol": record.get("function", ""), "line_range": [line, end], "af_id": record["af"],
             "verdict": record.get("verdict", ""), "lens": record["lens"], "evidence_quote": record.get("evidence_quote", ""),
+            "summary_zh": record.get("summary_zh", ""), "fix_zh": record.get("fix_zh", ""),
+            "rationale": record.get("rationale", ""), "level_suggestion": record.get("level_suggestion", ""),
         }
         enrich_row(row, canonical)
         row["unit_id"] = f"{record['af']}.{record.get('member', 0)}"
