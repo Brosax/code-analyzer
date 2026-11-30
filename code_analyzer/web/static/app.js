@@ -943,6 +943,7 @@ function progressText(line) {
   if (m) return t('正在翻译 AI 的说明：{done} / {total} 句', { done: m[1], total: m[2] });
   if (/^translate:/.test(line)) return t('正在翻译 AI 的说明');
   if (/indexing functions/.test(line)) return t('正在建立函数索引');
+  if (/applying what the tree proves|re-running \d+ failed file|analysis reached/.test(line)) return t('正在给 splint 补上头文件路径并重新分析');
   if (/^list:|run finished/.test(line)) return t('工具分析完成，正在整理结果');
   if (/AI review skipped/.test(line)) return t('AI 没有运行，只有工具结果');
   return line ? t('工具正在分析（{line}）', { line: line.slice(0, 80) }) : t('正在启动');

@@ -174,3 +174,43 @@ def apply(workspace: Workspace, patch_id: str, selected: list[int], *, progress:
     workspace.ledger.append("patch_applied", **outcome)
     reindex(workspace, progress=progress)
     return outcome
+
+
+AUTO_ROUNDS = 3
+
+
+def auto(workspace: Workspace, *, tool: str = "splint", by: str, progress: Any = lambda _l: None,
+         cancelled: Any = lambda: False) -> list[dict[str, Any]]:
+    """Give ``tool`` the build context the tree itself proves, without a click.
+
+    Only the items ``infer_patch`` pre-selects are applied: an include directory in which the missing
+    header was found unambiguously, the host's architecture define.  Never a stub and never a guess --
+    those still need a person.  Each round is proposed, recorded and applied exactly like a clicked one,
+    plus a ``patch_auto_applied`` record naming who stood in for the click.  Stops when nothing provable
+    is left, when a round reaches no more files, or after ``AUTO_ROUNDS``."""
+    outcomes: list[dict[str, Any]] = []
+    for _ in range(AUTO_ROUNDS):
+        if cancelled():
+            break
+        try:
+            proposal = propose(workspace, tool)
+        except UserError as error:
+            progress(f"{tool}: no build-context patch ({error})")
+            break
+        patch = proposal.get("patch")
+        if not patch or not patch["preselected"]:
+            break
+        labels = [patch["labels"][index] for index in patch["preselected"]]
+        probe = patch.get("probe") or {}
+        if probe.get("sampled") and probe.get("reached_after", 0) <= probe.get("reached_before", 0):
+            progress(f"{tool}: {', '.join(labels)} would not reach more files; left for a person to decide")
+            break
+        workspace.ledger.append("patch_auto_applied", patch_id=patch["patch_id"], tool=tool, by=by, items=labels)
+        progress(f"{tool}: applying what the tree proves: {', '.join(labels)}")
+        outcome = apply(workspace, patch["patch_id"], list(patch["preselected"]), progress=progress,
+                        cancelled=cancelled)
+        outcomes.append(outcome)
+        if outcome["failed_after"] == 0 or outcome["reached_after"] <= outcome["reached_before"]:
+            break
+    return outcomes
+

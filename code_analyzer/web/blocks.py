@@ -54,6 +54,9 @@ def block(record: dict[str, Any], lang: str = "zh") -> dict[str, Any] | None:
                                                   outcome=t(outcome) if outcome else str(record.get("status"))),
                 "detail": t("状态 {status} · 退出码 {code}", status=record.get("status"), code=record.get("exit_code"))
                 + reconciled, "refs": {"call": record.get("call_id")}}
+    if kind == "patch_auto_applied":
+        return {**base, "kind": "event", "title": t("已自动给 {tool} 补上构建上下文", tool=record.get("tool")),
+                "detail": join(lang, list(record.get("items") or [])) + t("（只用了源码树自己能证明的项）")}
     if kind == "quick_review_skipped":
         return {**base, "kind": "event", "title": t("AI 没有运行，结论只有工具结果"), "detail": str(record.get("reason") or "")}
     if kind == "index_built":

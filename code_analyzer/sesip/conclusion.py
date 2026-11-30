@@ -36,6 +36,7 @@ from ..evidence.store import Store
 from ..evidence.workspace import Workspace
 from ..i18n import join, tr
 from .profile import Profile
+from .relevance import QUALITY_FAMILIES
 
 # What a defect family is called on the page, and the usual way to fix it.  The fix is generic by
 # nature; when the AI wrote one for the entry itself, that one is shown instead.
@@ -85,6 +86,8 @@ FAMILY_ZH: dict[str, tuple[str, str]] = {
     "CWE-398": ("代码质量问题", "按工具的提示整理这段代码。"),
     "CWE-570": ("条件永远为假", "核对这个条件，删除或修正它。"),
     "CWE-571": ("条件永远为真", "核对这个条件，删除或修正它。"),
+    "stack-usage": ("栈上分配的大小没有上限", "给栈上分配的长度加上限，或改用固定大小的缓冲区。"),
+    "unknown": ("其他编码规范提示", ""),
     "CWE-563": ("变量赋值后没有使用", "删除多余的赋值，或确认是否漏用了这个值。"),
     "CWE-628": ("函数调用的参数可能不对", "核对参数的个数、顺序和类型。"),
     "CWE-561": ("有不会执行的代码", "删除不用的代码。"),
@@ -116,15 +119,15 @@ SFR_ZH = {
     "Field Return of Platform": "返厂处理",
     "Decommission of Platform": "设备退役",
 }
-# Kinds of finding that are about tidiness even when they are true.  A confirmed defect of any other kind
-# is a risk whatever level a tool or the model put on it.
-QUALITY_FAMILIES = frozenset({"dead-code", "unreachable-branch", "CWE-398", "CWE-561", "CWE-563", "CWE-570",
-                              "CWE-571", "unknown", ""})
+# Kinds of finding that are about tidiness even when they are true (relevance.QUALITY_FAMILIES).  A confirmed
+# defect of any other kind is a risk whatever level a tool or the model put on it; an entry of one of these
+# kinds that no rule graded is a tidy-up whatever level a proposed rule suggested.
 VERDICT_ZH = {"CONFIRMED": "AI 复核确认", "LIKELY": "AI 复核认为很可能成立", "UNCERTAIN": "AI 无法判断",
               "FALSE_POSITIVE": "AI 复核认为不成立", "": "AI 没有复核"}
 BINARY_SUFFIXES = {".o", ".a", ".so", ".lib", ".dll", ".bin", ".hex", ".elf", ".axf", ".out", ".srec", ".s19",
                    ".obj", ".ko", ".img"}
-FAILURE_ZH = {"include": "缺头文件", "preprocessor": "预处理失败", "parse": "语法解析失败", "timeout": "超时"}
+FAILURE_ZH = {"include": "缺头文件", "preprocessor": "预处理失败", "parse": "语法解析失败", "parsing": "这个工具解析不了这段代码",
+              "timeout": "超时"}
 _VERDICT_ORDER = {"CONFIRMED": 0, "LIKELY": 1, "": 2, "UNCERTAIN": 3, "FALSE_POSITIVE": 4}
 _BUCKET_ORDER = {"high": 0, "medium": 1, "unrated": 2}
 MAX_WALK = 50_000
@@ -158,6 +161,8 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
         confirmed = verdict in ("CONFIRMED", "LIKELY") or row.get("origin") == "ai"
         level = _effective_level(row, ai, members[0] if members else {}, ranks, confirmed)
         bucket = buckets.get(level, "unrated")
+        if row.get("level_basis") == "unmapped" and str(row.get("family") or "") in QUALITY_FAMILIES:
+            bucket = "low"
         if bucket == "low" and confirmed and str(row.get("family") or "") not in QUALITY_FAMILIES:
             # A confirmed overflow is a risk even when the tool that reported it proposed "information" and
             # the model, asked for a level, said "style" (both seen on Juliet): a person grades it.
@@ -376,7 +381,7 @@ def _parts(workspace: Workspace, reviews: list[dict[str, Any]], functions: dict[
            lang: str = "zh") -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     reached: dict[str, set[str]] = defaultdict(set)     # path -> tools that really analysed it
     for tool, record in ((manifest or {}).get("tools") or {}).items():
-        for unit in record.get("units") or []:
+        for unit in _current_units(record):
             ok = unit.get("analysis_reached") if "analysis_reached" in unit else \
                 unit.get("status") == "completed" and unit.get("valid_report", True)
             if ok:
@@ -468,12 +473,22 @@ def _other_files(source: Path, known: set[str], lang: str = "zh") -> list[dict[s
     return out
 
 
+def _current_units(record: dict[str, Any]) -> list[dict[str, Any]]:
+    """The attempt that stands for each set of input files: a later build-context attempt replaces the first."""
+    latest: dict[tuple[str, ...], dict[str, Any]] = {}
+    for unit in record.get("units") or []:
+        key = tuple(sorted(str(path) for path in unit.get("input_files") or [])) or (str(unit.get("id")),)
+        if key not in latest or int(unit.get("attempt") or 0) >= int(latest[key].get("attempt") or 0):
+            latest[key] = unit
+    return list(latest.values())
+
+
 # -- words --------------------------------------------------------------------------------------
 def _notes(workspace: Workspace, store: Store, manifest: dict[str, Any] | None, reviews: list[dict[str, Any]],
            ai_ran: bool, lang: str = "zh") -> list[str]:
     notes = []
     for tool, record in ((manifest or {}).get("tools") or {}).items():
-        units = record.get("units") or []
+        units = _current_units(record)
         failed = [u for u in units if (u.get("analysis_reached") is False) or u.get("status") in ("failed", "timed_out")]
         if record.get("status") in (None, "completed", "not_requested") and not failed:
             continue

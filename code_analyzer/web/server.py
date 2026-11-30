@@ -275,6 +275,14 @@ class App:
             job.call_id = outcome.call_id
             if job.token.is_cancelled() or outcome.exit_code == 130:
                 return outcome.exit_code
+            # Splint needs include paths a bare upload does not carry; give it the ones the tree proves.
+            try:
+                fixed = buildctx_job.auto(workspace, by="upload (quick review)", progress=log,
+                                          cancelled=job.token.is_cancelled)
+                for item in fixed:
+                    log(f"{item['tool']}: analysis reached {item['reached_before']} -> {item['reached_after']} file(s)")
+            except (UserError, OSError, ValueError, KeyError) as error:
+                log(f"build context: automatic patch skipped ({error})")
             available, reason = self.agent_available()
             if available and not workspace.evaluation.get("model_pin"):
                 available, reason = False, "the model host could not be pinned when the code was uploaded"

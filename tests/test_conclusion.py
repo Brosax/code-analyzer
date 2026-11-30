@@ -278,3 +278,47 @@ def test_only_a_listed_level_entry_the_ai_ruled_out_keeps_a_file_from_clear(
                               manifest=manifest, inventory=[{"path": "a.c", "is_header": False}])
     assert result["risks"] == [] and [d["dismissed_by"] for d in result["dismissed"]] == ["ai"]
     assert part(result, "a.c")["state"] == state
+
+
+def test_an_ungraded_tidiness_hint_is_neither_verified_nor_a_risk(tmp_path: Path) -> None:
+    """Splint -strict adds some 200 "declared but not used" on a dozen files; no rule grades them."""
+    from code_analyzer.sesip import relevance  # noqa: PLC0415
+
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "a.c").write_text("int f(void) { return 0; }\n", encoding="utf-8")
+    ws = Workspace.create_at(tmp_path / "eval", source)
+    active.select_builtin(ws, "generic-sesip")
+    base = {"partition": "unmapped", "path": "a.c", "function": "f", "line_start": 1, "line_end": 1,
+            "cluster_id": "K", "tools": ["splint"], "priority": 5, "status": "open", "origin": "tool", "sfr": [],
+            "ai": None, "level_basis": "unmapped", "level": "unmapped", "proposed_level": "warning"}
+    hint = {**base, "pv_id": "PV-0001", "family": "unknown"}
+    leak = {**base, "pv_id": "PV-0002", "family": "resource-leak"}
+    result = conclusion.build(ws, _Rows([hint, leak]), active.active_profile(ws), functions={"a.c": ["f"]},  # type: ignore[arg-type]
+                              manifest={"tools": {}}, inventory=[{"path": "a.c", "is_header": False}])
+    assert [r["pv_id"] for r in result["risks"]] == ["PV-0002"]           # the leak is a risk to verify
+    assert [(g["family"], g["count"]) for g in result["improve"]] == [("unknown", 1)]
+
+    class Code:
+        def function_at(self, _path: str, _line: int) -> None:
+            return None
+
+        def lines(self, _path: str, start: int, end: int) -> dict[int, str]:
+            return {n: "x" for n in range(start, end + 1)}
+
+        def text_lines(self, _path: str) -> list[str]:
+            return ["x"]
+
+        def functions(self) -> list[Any]:
+            return []
+
+        def named(self, _name: str) -> list[Any]:
+            return []
+
+    plan = relevance.plan(pvs=[hint, leak], code=Code(), profile=active.active_profile(ws),  # type: ignore[arg-type]
+                          reviewed=set(), depth="full")
+    assert [t.key for t in plan.targets if t.tier == "T1"] == ["PV-0002"]
+    assert plan.skipped.get("ungraded tidiness hint (not verified)") == 1
+    normal = relevance.plan(pvs=[hint, leak], code=Code(), profile=active.active_profile(ws),  # type: ignore[arg-type]
+                            reviewed=set(), depth="normal")
+    assert {t.key for t in normal.targets if t.tier == "T1"} == {"PV-0001", "PV-0002"}   # an evaluator's review still does

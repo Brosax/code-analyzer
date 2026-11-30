@@ -482,7 +482,8 @@
   "，消失 ": ", gone ",
   "：": ": ",
   "；": "; ",
-  "；可沿用的处置 {n} 条": "; dispositions that carry over {n}"
+  "；可沿用的处置 {n} 条": "; dispositions that carry over {n}",
+  "正在给 splint 补上头文件路径并重新分析": "Giving splint its include paths and analysing again"
  },
  "es": {
   " + 低于阈值 ": " + bajo el umbral ",
@@ -966,6 +967,7 @@
   "，消失 ": ", desaparecidas ",
   "：": ": ",
   "；": "; ",
-  "；可沿用的处置 {n} 条": "; disposiciones reutilizables {n}"
+  "；可沿用的处置 {n} 条": "; disposiciones reutilizables {n}",
+  "正在给 splint 补上头文件路径并重新分析": "Dando a splint sus rutas de cabeceras y analizando de nuevo"
  }
 }

@@ -37,6 +37,11 @@ MODULE_SCOPE_RADIUS = 30
 MAX_T2 = 2000
 GENERAL_LENSES = ("memory", "error-path")
 FULL_SCORE = 0.2          # below every SFR-driven look: a budget cut loses the general looks first
+# Kinds of finding that are about tidiness even when true (splint -strict alone adds some 200 on a dozen
+# files: "declared but not used", "no parameter list", ...).  When no rule graded such an entry, a full
+# review does not spend a verify on it and the conclusion files it under tidy-ups.
+QUALITY_FAMILIES = frozenset({"dead-code", "unreachable-branch", "CWE-398", "CWE-561", "CWE-563", "CWE-570",
+                              "CWE-571", "unknown", ""})
 
 
 @dataclass
@@ -136,6 +141,10 @@ def plan(*, pvs: list[dict[str, Any]], code: CodeIndex, profile: Profile, review
                 continue
             if row.get("status") in ("false_positive", "not_exploitable"):
                 skip("dispositioned by the analyst")
+                continue
+            if depth == "full" and row.get("level_basis") == "unmapped" \
+                    and str(row.get("family") or "") in QUALITY_FAMILIES:
+                skip("ungraded tidiness hint (not verified)")
                 continue
         name, start, end = pv_unit(code, row)
         why = [f"listed entry ({row.get('partition')}, priority {row.get('priority')})"]

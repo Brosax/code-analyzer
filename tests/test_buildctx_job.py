@@ -86,3 +86,33 @@ def test_a_stale_patch_is_refused(workspace: Workspace) -> None:
     buildctx_job.apply(workspace, patch["patch_id"], patch["preselected"])
     with pytest.raises(UserError, match="older build context"):
         buildctx_job.apply(workspace, patch["patch_id"], patch["preselected"])
+
+
+def test_the_provable_build_context_is_applied_without_a_click(workspace: Workspace) -> None:
+    """The upload's quick review: splint gets the include directory the tree itself proves, and the ledger
+    says who stood in for the click."""
+    lines: list[str] = []
+    [outcome] = buildctx_job.auto(workspace, by="upload (quick review)", progress=lines.append)
+    assert (outcome["reached_before"], outcome["reached_after"], outcome["failed_after"]) == (0, 2, 0)
+    [record] = workspace.ledger.of("patch_auto_applied")
+    assert record["by"] == "upload (quick review)" and record["items"] == ["-I support"]
+    assert [r["patch_id"] for r in workspace.ledger.of("patch_applied")] == [record["patch_id"]]
+    assert any("applying what the tree proves: -I support" in line for line in lines)
+    # nothing is left to prove: a second call changes nothing
+    assert buildctx_job.auto(workspace, by="upload (quick review)") == []
+    assert len(workspace.ledger.of("patch_applied")) == 1
+
+
+def test_the_conclusion_counts_the_attempt_that_stands_not_the_one_it_replaced(workspace: Workspace) -> None:
+    from code_analyzer.sesip import conclusion  # noqa: PLC0415
+
+    def notes_and_tools() -> tuple[str, set[str]]:
+        manifest, _inventory, _run_dir = conclusion.load_manifest(workspace)
+        current = conclusion._current_units(manifest["tools"]["splint"])
+        reached = {path for unit in current if unit.get("analysis_reached") for path in unit["input_files"]}
+        failed = [unit for unit in current if unit.get("analysis_reached") is False]
+        return f"{len(failed)} failed", reached
+
+    assert notes_and_tools() == ("2 failed", set())
+    buildctx_job.auto(workspace, by="upload (quick review)")
+    assert notes_and_tools() == ("0 failed", {"main.c", "other.c"})
