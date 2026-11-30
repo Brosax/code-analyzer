@@ -17,7 +17,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ..evidence.workspace import Workspace
-from ..model.broker import BACKGROUND
+from ..model.broker import BACKGROUND, Preempted
 from ..model.client import CancelToken
 from .conclusion import text_sha
 
@@ -77,10 +77,17 @@ def run(workspace: Workspace, *, client: Any, broker: Any, token: Any, lang: str
             if stop.cancelled:
                 break
             chunk = todo[start:start + BATCH]
-            reply = broker.chat(client, BACKGROUND, stop=stop, messages=messages(lang, chunk),
-                                max_tokens=600 + 200 * len(chunk), timeout=300.0, purpose="translate",
-                                response_format={"type": "json_schema", "json_schema": {
-                                    "name": "translation", "schema": SCHEMA, "strict": True}})
+            reply = None
+            while reply is None and not stop.cancelled:
+                try:
+                    reply = broker.chat(client, BACKGROUND, stop=stop, messages=messages(lang, chunk),
+                                        max_tokens=600 + 200 * len(chunk), timeout=300.0, purpose="translate",
+                                        response_format={"type": "json_schema", "json_schema": {
+                                            "name": "translation", "schema": SCHEMA, "strict": True}})
+                except Preempted:
+                    progress("translate: yielded the GPU to the conversation; resuming when it is quiet")
+            if reply is None:
+                break
             out = parse(reply.text, len(chunk))
             if out is None:
                 progress(f"translate: the answer for {len(chunk)} sentences was not usable; skipped")

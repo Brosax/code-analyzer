@@ -286,7 +286,10 @@ class App:
                     lens_job.run(workspace, client=client, broker=self.broker, token=job.token, job_id=job.id,
                                  budget_seconds=QUICK_REVIEW_MINUTES * 60, depth="full", progress=log)
                     if lang != "zh" and not job.token.is_cancelled():
-                        self._translate(workspace, client, job, lang)
+                        try:
+                            self._translate(workspace, client, job, lang)
+                        except Exception as error:  # noqa: BLE001 -- the review is done; its translation is extra
+                            log(f"translate: failed: {error}")
                     return outcome.exit_code
                 except (UserError, ModelError) as error:
                     reason = getattr(error, "message", None) or str(error)
@@ -381,7 +384,7 @@ class App:
         conversation = self._conversations.get(job.evaluation)
         if conversation is None or not self.agent_available()[0]:
             return
-        if job.kind == "reindex":
+        if job.kind in ("reindex", "translate"):
             return
         outcome = {"finished": "结束", "failed": "失败", "stopped": "已停止"}.get(job.status, job.status)
         text = f"任务 {job.id}（{job.kind}）{outcome}，退出码 {job.exit_code}" + (f"：{job.error}" if job.error else "")

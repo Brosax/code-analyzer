@@ -24,10 +24,12 @@ from test_review import workspace as workspace  # noqa: F401,PLC0414
 from test_web import Client, _serve
 
 from code_analyzer.aireview.code import CodeIndex
+from code_analyzer.analysis import CancellationToken
 from code_analyzer.evidence.store import Store
 from code_analyzer.evidence.workspace import Workspace
 from code_analyzer.i18n import CATALOG, norm, tr
 from code_analyzer.jobs import lens_job
+from code_analyzer.model.broker import Broker, Preempted
 from code_analyzer.sesip import active, conclusion, translate
 from code_analyzer.settings import Settings
 from code_analyzer.web.blocks import block
@@ -169,13 +171,45 @@ def test_a_translation_answer_is_parsed_strictly() -> None:
     assert "Spanish" in messages[0]["content"] and json.loads(messages[1]["content"]) == ["一句"]
 
 
+class _PreemptOnce(Broker):
+    """The conversation takes the GPU once, in the middle of the translation."""
+
+    def __init__(self) -> None:
+        super().__init__(resume_after=0)
+        self.preempted = False
+
+    def chat(self, *args: Any, **kwargs: Any) -> Any:
+        if not self.preempted:
+            self.preempted = True
+            raise Preempted()
+        return super().chat(*args, **kwargs)
+
+
+def test_the_translation_pass_records_what_the_model_wrote(workspace: Workspace, model_on: None) -> None:  # noqa: F811
+    model, transport = client(reply({"t": ["Uno.", "Dos."]}))
+    lines: list[str] = []
+    done = translate.run(workspace, client=model, broker=_PreemptOnce(), token=CancellationToken(), lang="es",
+                         texts=["一。", "二。", "一。"], progress=lines.append)
+    assert done == 2 and any("yielded the GPU" in line for line in lines)      # waited, did not give up
+    [record] = workspace.ledger.of("ai_translation")
+    assert record["lang"] == "es" and record["items"] == [[conclusion.text_sha("一。"), "Uno."],
+                                                          [conclusion.text_sha("二。"), "Dos."]]
+    assert conclusion.translations(workspace, "es") == {conclusion.text_sha("一。"): "Uno.",
+                                                         conclusion.text_sha("二。"): "Dos."}
+    assert conclusion.translations(workspace, "en") == {}
+    model, _ = client(reply({"t": ["only one"]}))                               # a short answer is not used
+    assert translate.run(workspace, client=model, broker=Broker(resume_after=0), token=CancellationToken(),
+                         lang="en", texts=["一。", "二。"]) == 0
+    assert len(workspace.ledger.of("ai_translation")) == 1
+
+
 def test_the_timeline_in_english() -> None:
     record = {"seq": 3, "at": "", "kind": "call_finished", "call_id": "C1", "status": "partial", "exit_code": 10}
     item = block(record, "en")
     assert item is not None and item["title"].startswith("Tools finished C1: done;") and not CJK.search(item["detail"])
     job = {"seq": 4, "at": "", "kind": "event_said", "text": "任务 J1（quick）结束，退出码 0",
            "job_event": {"id": "J1", "kind": "quick", "status": "finished", "exit_code": 0, "error": ""}}
-    assert block(job, "es")["detail"] == "Tarea J1 (quick) terminado, código de salida 0"  # type: ignore[index]
+    assert block(job, "es")["detail"] == "Tarea J1 (quick): ha terminado, código de salida 0"  # type: ignore[index]
     assert block(job)["detail"] == "任务 J1（quick）结束，退出码 0"                          # type: ignore[index]
     done = {"seq": 5, "at": "", "kind": "ai_translation", "lang": "es", "items": [["a", "x"], ["b", "y"]]}
     assert block(done, "en")["title"] == "AI notes translated (es)"                       # type: ignore[index]

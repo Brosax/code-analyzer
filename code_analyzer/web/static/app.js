@@ -1351,8 +1351,17 @@ async function planReview(args, box) {
   }, 'btn small primary');
   fill(box,
     h('span', null, t('核实 {t1} 条、查看 {t2} 个单元；约 {time} GPU', { t1: plan.counts.T1, t2: plan.counts.T2, time: fmtElapsed(plan.estimate_seconds) })),
-    h('span', { class: 'faint small' }, plan.basis),
+    h('span', { class: 'faint small' }, estimateText(plan.basis)),
     h('label', { class: 'row center small' }, t('GPU 额度'), minutes, t('分钟')), start);
+}
+
+/** The plan's estimate is labelled by lens_job in Chinese; say it in the page's language. */
+function estimateText(basis) {
+  let m = /最近 (\d+) 次审查平均 (\d+) 秒/.exec(basis || '');
+  if (m) return t('估算：本评估最近 {n} 次审查平均 {s} 秒/次', { n: m[1], s: m[2] });
+  m = /按实测 (\d+) token\/s 读入、每次回答约 (\d+) 秒/.exec(basis || '');
+  if (m) return t('估算：按实测 {rate} token/s 读入、每次回答约 {s} 秒', { rate: m[1], s: m[2] });
+  return basis;
 }
 
 function whyList(pv) {
