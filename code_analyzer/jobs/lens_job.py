@@ -362,12 +362,17 @@ def _ground(state: _Run, claim: dict[str, Any], shown: Any) -> Any:
 
 
 def _candidate(state: _Run, target: relevance.Target) -> dict[str, Any]:
-    store = Store(state.context.workspace.index_path)
+    return candidate_for(state.context, target)
+
+
+def candidate_for(context: Setup, target: relevance.Target) -> dict[str, Any]:
+    """What a verify of a list entry is shown about it: the entry's tool findings."""
+    store = Store(context.workspace.index_path)
     try:
         members = store.cluster_members(str(target.extra.get("cluster_id") or ""))
     finally:
         store.close()
-    row = next((r for r in state.context.pvs if r["pv_id"] == target.key), {})
+    row = next((r for r in context.pvs if r["pv_id"] == target.key), {})
     return {"label": target.key, "family": row.get("family", ""),
             "members": [{"tool": m.get("tool"), "rule_id": m.get("rule_id"), "line": m.get("line"),
                          "review_level": m.get("review_level"), "message": m.get("message", "")} for m in members]}
@@ -402,6 +407,11 @@ def _second_look(state: _Run, target: relevance.Target, group: list[dict[str, An
     return Task(af, {"target": second, "candidate": candidate, "group": group, "origin_lens": target.lens})
 
 
+def _custom_look(target: relevance.Target, task: Task) -> bool:
+    """A look by a custom lens, or the second look at what one found: never part of what clears a file."""
+    return lens_mod.is_custom(target.lens) or lens_mod.is_custom(str(task.payload.get("origin_lens") or ""))
+
+
 def _record(state: _Run, task: Task, attempt: Attempt) -> None:
     target: relevance.Target = task.payload["target"]
     lens = lens_mod.get(target.lens)
@@ -411,7 +421,8 @@ def _record(state: _Run, task: Task, attempt: Attempt) -> None:
         lens_version=lens.version, review_key=target.review_key, path=target.path, function=target.function,
         line_start=target.line_start, line_end=target.line_end, focus=list(target.focus), reasons=target.reasons,
         sfr_id=target.sfr_id, module=target.module, text_sha=target.text_sha, status=attempt.status,
-        reason=attempt.reason, gpu_seconds=round(attempt.gpu_seconds, 2), model=state.model, **attempt.data)
+        reason=attempt.reason, gpu_seconds=round(attempt.gpu_seconds, 2), model=state.model,
+        **({"custom": True} if _custom_look(target, task) else {}), **attempt.data)
     if target.tier == "T1":
         opinion = ai_opinion(record)
         if opinion is not None:

@@ -112,6 +112,11 @@ class JobManager:
     def jobs(self, evaluation: str) -> list[Job]:
         return list(self._jobs.get(evaluation, []))
 
+    def running_anywhere(self) -> list[Job]:
+        """The running jobs of every evaluation this server hosts."""
+        with self._lock:
+            return [job for jobs in self._jobs.values() for job in jobs if job.status == "running"]
+
     def running(self, evaluation: str) -> Job | None:
         return next((job for job in self._jobs.get(evaluation, []) if job.status == "running"), None)
 

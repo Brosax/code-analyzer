@@ -145,7 +145,8 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
     ranks = {str(item["id"]): int(item.get("rank", 0)) for item in profile.data.get("level", [])}
     sfr_titles = {s["id"]: _sfr_name(s, lang) for s in profile.data.get("sfr", [])}
     words = _Words(lang, translations(workspace, lang) if lang != "zh" else {})
-    reviews = workspace.ledger.of("ai_review")
+    # A custom lens (a prompt written on the page) never clears a file: its looks are left out here.
+    reviews = [r for r in workspace.ledger.of("ai_review") if not _custom(r)]
     ai_ran = any(r.get("status") in ("done", "cached") for r in reviews)
 
     risks: list[dict[str, Any]] = []
@@ -392,6 +393,10 @@ def _improve(store: Store, low: list[tuple[str, str]], lang: str = "zh") -> list
 
 
 # -- files --------------------------------------------------------------------------------------
+def _custom(record: dict[str, Any]) -> bool:
+    return bool(record.get("custom")) or str(record.get("lens") or "").startswith("custom-")
+
+
 def _latest(reviews: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """The record that stands for each (unit, lens) look: a real answer beats an earlier 'unscheduled', and of
     two 'unscheduled' the later one stands, so the job that last left it waiting is the one named."""

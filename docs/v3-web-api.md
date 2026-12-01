@@ -201,6 +201,36 @@ show in the page's language (`reason_lang` / `fix_lang` / `ai_opinion_lang`: `""
 - The chat's `review` tool plans the same way; it shows an approval card (GPU minutes) unless the plan has at
   most 3 units and the GPU time already granted covers the estimate.
 
+### Review agents (lenses): reading every prompt, writing custom ones (2026-12-01)
+
+The page's 审查 Agent tab. A review agent is a lens (`aireview/lenses/*.md`); its system message is the lens text
+followed by what the program appends for its contract (answer format + untrusted-data rule).
+
+- `GET /api/lenses` → `{"lenses": [{"id", "title", "version", "contract": "findings"|"verdict", "custom",
+  "sfr_catalogue", "rule_families", "symbols", "requires", "body", "words", "appended"}], "max_words",
+  "max_custom", "store"}`. `body` + `"\n\n"` + `appended` is the system message, exactly as sent (for
+  `sfr-generic`, `{sfr_id}`/`{sfr_text}` are filled per SFR).
+- `POST /api/lenses` `{"id"?, "title", "body", "symbols"?, "rule_families"?}` → `{"lens": …}`: creates a custom
+  agent (no `id`: `custom-<slug of the title>` or `custom-<n>`) or replaces one (`id` = an existing `custom-*`).
+  Built-ins are read-only (400: copy one instead); `symbols`/`rule_families` are a list or one comma/newline
+  separated string. Checked by the same parser the review uses (≤ 600 words, no `+++`). 409 while any `review` or
+  `quick` job runs.
+- `POST /api/lenses/<custom-id>/delete` `{}` → `{"deleted"}`; 404 for an unknown or built-in id, 409 while a
+  review runs. Ledger records of its looks stay.
+- `POST /api/e/<id>/lenses/<lens>/preview` `{"target"?: "path::function" | "PV-0001"}` → `{"lens", "target":
+  Target, "choices": [up to 500 function keys or PV ids], "messages": [{"role", "content"}], "schema", "tokens"}`:
+  the exact request that agent would send about one unit of this evaluation (a function for a `findings` agent,
+  a list entry for `verify`; default the first). Nothing is sent to a model. 409 when the evaluation has no list.
+- `review/plan|start` take `"lens": "<findings agent id>"` (400 for `verify` or an unknown id): that agent then
+  reads the functions in place of the per-SFR choice (`normal`: the SFR-related functions; `full`: every function).
+
+Rules that keep the measured review intact: custom agents live in `<data_root>/../lenses/` (`~/.code-analyzer/lenses`;
+the sandbox's `/data/lenses`), ids `custom-*`, contract `findings` only -- `verify`, which decides what an AI
+finding needs to enter the list, cannot be replaced. They are never chosen automatically (the upload's quick review
+and per-SFR routing see built-ins only). A custom agent's version is `custom.<sha of its file>`, so an edited prompt
+looks again instead of reusing answers. Its `ai_review` records carry `"custom": true` (also the verify second look
+at what it found), and the conclusion leaves them out: a file only a custom agent read is never 已查.
+
 ## M8: the public channel and re-evaluation
 
 - `GET /api/e/<id>` additionally returns `"public_model": {"configured", "allowed", "reason", "switched_on", "model",

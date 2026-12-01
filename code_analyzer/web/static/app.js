@@ -107,7 +107,7 @@ const WHY = { level: '等级', strong_sfr: '强 SFR 关联', tsfi_near: '靠近 
   engines_agree: '多引擎一致', build_aware: '构建感知' };
 const TOOLS = ['cppcheck', 'flawfinder', 'splint'];
 const ROLES = { security_target: 'Security Target', test_plan: '测试计划' };
-const TABS = ['conclusion', 'list', 'evidence', 'profile', 'coverage', 'tasks'];
+const TABS = ['conclusion', 'list', 'evidence', 'profile', 'coverage', 'agents', 'tasks'];
 const LAST_KEY = 'code-analyzer.lastEvaluation';
 const MAX_DOCUMENT = 64 * 1024 * 1024;
 const BLANK_FILTERS = { level: '', module: '', sfr: '', status: '', path: '', sort: 'priority' };
@@ -145,9 +145,13 @@ const S = {
   docs: [],
   extractJob: '',
   coverage: null,     // GET /coverage while 覆盖 is shown
-  reviewForm: { sfr: '', module: '', partition: '', depth: 'quick', channel: 'local' },
+  reviewForm: { sfr: '', module: '', partition: '', depth: 'quick', channel: 'local', lens: '' },
   models: null,       // GET /api/models: what the local host serves, for the review-model picker
   reviewModel: '',    // the model reviews started from this page use; '' = the configured one
+  lenses: null,       // GET /api/lenses (the review agents)
+  agentSel: '',       // the agent shown in 审查 Agent
+  agentEdit: null,    // {id, title, body, symbols, rule_families} while one is being written
+  agentTarget: '',    // a unit to preview as soon as 审查 Agent opens
   reviewPlan: null,
   busy: false,        // a conversation turn is running
   live: null,         // {el, textEl, text, note}: the reply streaming in
@@ -925,7 +929,7 @@ function renderTab() {
   const panel = $('panel');
   panel.setAttribute('aria-labelledby', `tab-${S.tab}`);
   Object.assign(S, { listEls: null, acceptBtn: null, srcEl: null, jobsEl: null, runBtn: null });
-  ({ conclusion: renderConclusion, list: renderList, evidence: renderEvidence, profile: renderProfile, coverage: renderCoverage, tasks: renderTasks })[S.tab](panel);
+  ({ conclusion: renderConclusion, list: renderList, evidence: renderEvidence, profile: renderProfile, coverage: renderCoverage, agents: renderAgents, tasks: renderTasks })[S.tab](panel);
 }
 
 function tabKeys(ev) {
@@ -1364,7 +1368,8 @@ function aiOpinion(pv) {
       fact(t('理由'), h('span', { class: 'prose' }, ai.rationale || '—')),
       ai.exploit_note ? fact(t('可利用性'), h('span', { class: 'prose' }, ai.exploit_note)) : null,
       ai.level_suggestion ? fact(t('建议等级'), levelChip(ai.level_suggestion)) : null,
-      fact(t('来源'), h('span', { class: 'muted' }, t('{lens} 透镜 v{version} · {model} · {job} · {at}', { lens: ai.lens, version: ai.lens_version, model: ai.model, job: ai.job, at: fmtTime(ai.at) })))),
+      fact(t('来源'), h('span', { class: 'muted' }, t('{lens} 透镜 v{version} · {model} · {job} · {at}', { lens: ai.lens, version: ai.lens_version, model: ai.model, job: ai.job, at: fmtTime(ai.at) })),
+        ai.lens ? button(t('看提示词'), () => showAgent(ai.lens, pv.pv_id), 'btn small ghost') : null)),
     h('p', { class: 'note' }, t('AI 意见只是建议：条目仍在清单中，处置由评估员决定。')),
   ];
 }
@@ -1740,25 +1745,221 @@ function reviewForm() {
   const p = S.ev.profile;
   const pub = S.ev.public_model;
   const box = h('div', { class: 'review-plan' });
+  // The agents that read functions; '' lets the plan choose by SFR (the automatic review's way).
+  const agentPick = selectEl([['', t('自动（按 SFR 选择）')]], '', (v) => { f.lens = v; }, { 'aria-label': t('审查 Agent') });
+  loadLenses().then((data) => {
+    if (!data || !agentPick.isConnected) return;
+    const usable = data.lenses.filter((l) => l.contract === 'findings');
+    add(agentPick, [...usable.filter((l) => l.custom), ...usable.filter((l) => !l.custom)].map((l) =>
+      h('option', { value: l.id }, l.custom ? t('自定义：{title}', { title: l.title }) : `${l.title} (${l.id})`)));
+    if (!usable.some((l) => l.id === f.lens)) f.lens = '';
+    agentPick.value = f.lens || '';
+  });
   const pick = (key, label, options) => h('label', { class: 'field' }, label,
     selectEl([['', t('全部')], ...options], f[key], (v) => { f[key] = v; }));
   const form = h('form', { class: 'toolbar filters', on: { submit: (ev) => {
     ev.preventDefault();
     const focus = Object.fromEntries(['sfr', 'module', 'partition'].filter((k) => f[k]).map((k) => [k, f[k]]));
-    planReview({ focus, depth: f.depth, model: S.reviewModel, channel: pub && pub.allowed && f.channel === 'public' ? 'public' : 'local' }, box);
+    planReview({ focus, depth: f.depth, lens: f.lens || '', model: S.reviewModel, channel: pub && pub.allowed && f.channel === 'public' ? 'public' : 'local' }, box);
   } } },
   pick('sfr', 'SFR', (p.sfr || []).map((s) => [s.id, `${s.id} ${s.title || ''}`])),
   pick('module', t('TOE 模块'), (p.toe_modules || []).map((m) => [m.id, m.id])),
   pick('partition', t('分区'), [['main', PARTS.main], ['unmapped', PARTS.unmapped]]),
   h('label', { class: 'field' }, t('深度'), selectEl(Object.entries(DEPTH), f.depth, (v) => { f.depth = v; })),
+  h('label', { class: 'field' }, t('审查 Agent'), agentPick),
   modelPicker(S.reviewModel, (v) => { S.reviewModel = v; }),
   pub && pub.allowed ? h('label', { class: 'field' }, t('模型'), selectEl([['local', t('本地 GPU（{model}）', { model: S.ev.agent.model || '' })],
     ['public', t('公开模型 {model}（外发到 {host}，按量计费）', { model: pub.model, host: pub.host })]], f.channel || 'local', (v) => { f.channel = v; })) : null,
   h('button', { class: 'btn', type: 'submit', disabled: !(S.ev.agent && S.ev.agent.available) }, t('生成计划')));
   return [form, box, h('p', { class: 'note' },
     S.ev.agent && S.ev.agent.available
-      ? t('计划是确定性的：先列出要看的单元和估算的 GPU 时长，你点「开始审查」才会占用 GPU；对话优先，审查在对话空闲时进行。')
+      ? t('计划是确定性的：先列出要看的单元和估算的 GPU 时长，你点「开始审查」才会占用 GPU；对话优先，审查在对话空闲时进行。选了审查 Agent 时，由它代替自动选择的 agent 去看函数（「只核实清单条目」不看函数，用不到它）。')
       : (S.ev.agent && S.ev.agent.reason) || t('模型通道不可用。'))];
+}
+
+// -- 审查 Agent ---------------------------------------------------------------------------------
+const CONTRACT = { findings: '看代码找缺陷', verdict: '核实一条候选（决定 AI 发现能否进清单）' };
+// A new agent starts from this skeleton; the answer format and the data rule are appended by the program.
+const BLANK_PROMPT = `# <What this agent focuses on>
+
+You review one security-relevant function of embedded C. Report the defects of the kind below that the numbered lines prove. Most functions are correct, and saying so is a useful result.
+
+## What to look for
+- <the pattern>: <the decisive fact that makes it a defect>
+
+## What is not a finding here
+- Anything that needs unseen code to go wrong; style and naming.
+
+## How to report
+- Report only what the numbered lines prove. Copy the defect line verbatim from the numbered lines as the evidence quote.
+- One finding per defect, at the line where the fault happens.
+- An empty list is a valid and good answer.
+`;
+
+async function loadLenses(force = false) {
+  if (S.lenses && !force) return S.lenses;
+  const res = await act(() => api('api/lenses'));
+  if (res) S.lenses = res;
+  return S.lenses;
+}
+
+function renderAgents(panel) {
+  if (S.lenses) { drawAgents(panel); return; }
+  fill(panel, h('p', { class: 'empty' }, t('正在载入审查 agent…')));
+  loadLenses().then(() => { if (S.tab === 'agents' && panel.isConnected) drawAgents(panel); });
+}
+
+function drawAgents(panel) {
+  const data = S.lenses;
+  if (!data) { fill(panel, h('p', { class: 'empty' }, t('审查 agent 载入失败。'))); return; }
+  const all = data.lenses;
+  if (!all.some((l) => l.id === S.agentSel)) S.agentSel = (all.find((l) => l.id === 'memory') || all[0]).id;
+  const lens = all.find((l) => l.id === S.agentSel);
+  const row = (l) => {
+    const open = () => { S.agentSel = l.id; S.agentEdit = null; drawAgents(panel); };
+    return h('tr', { class: `clickable${l.id === S.agentSel ? ' selected' : ''}`, tabindex: 0, on: { click: open, keydown: whenEnter(open) } },
+      h('td', null, l.title), h('td', { class: 'cell-id' }, l.id),
+      h('td', null, l.custom ? h('span', { class: 'chip custom' }, t('自定义')) : t('内置')),
+      h('td', null, t(CONTRACT[l.contract] || l.contract)), h('td', { class: 'num' }, l.words));
+  };
+  const ordered = [...all.filter((l) => l.custom), ...all.filter((l) => !l.custom)];
+  fill(panel,
+    section(t('审查 Agent'), [
+      h('p', { class: 'muted' }, t('AI 审查由一组 agent 完成：每个 agent 是一段发给模型的提示词（系统消息），一次只看一个函数或一条候选。内置 agent 只读；要侧重某一类问题，把一个内置 agent 复制成自定义 agent，再改它的提示词。')),
+      h('p', { class: 'note' }, t('自定义 agent 只在「覆盖」页的「开始 AI 审查」里选中它时才用：上传后的自动审查不受影响；它找到的问题照样要经内置的核实 agent 二次复核才进清单；只被它看过的文件不会因此算作「已查」。自定义 agent 所有评估共用。')),
+      h('div', { class: 'table-wrap' }, h('table', { class: 'grid' },
+        h('thead', null, h('tr', null, ['名称', '标识', '类型', '用途', '词数'].map((x) => h('th', { scope: 'col' }, t(x))))),
+        h('tbody', null, ordered.map(row)))),
+      h('div', { class: 'row' }, button(t('新建自定义 agent'), () => startEdit(panel, null), 'btn'))]),
+    S.agentEdit ? agentEditor(panel) : agentDetail(panel, lens));
+}
+
+function agentDetail(panel, lens) {
+  const previewBox = h('div', { class: 'prompt-preview' });
+  const fact = (label, value) => [h('dt', null, t(label)), h('dd', null, value)];
+  const reviews = lens.contract === 'findings';
+  return section(t('{title} 的提示词', { title: lens.title }), [
+    h('div', { class: 'row' },
+      reviews ? button(lens.custom ? t('编辑') : t('复制为自定义 agent'), () => startEdit(panel, lens), 'btn') : null,
+      reviews && S.id ? button(t('用它审查本评估'), () => useAgent(lens.id), 'btn primary') : null,
+      lens.custom ? button(t('删除'), () => deleteAgent(panel, lens), 'btn danger') : null),
+    h('dl', { class: 'facts' },
+      fact('标识', h('span', { class: 'mono' }, lens.id)), fact('版本', lens.version),
+      fact('关键词（按函数名挑函数）', lens.symbols.join(', ') || '—'),
+      fact('负责的工具告警缺陷族', lens.rule_families.join(', ') || '—'),
+      lens.sfr_catalogue.length ? fact('服务的 SESIP 要求', lens.sfr_catalogue.join('; ')) : null,
+      lens.requires ? fact('适用条件', lens.requires === 'attacker.physical' ? t('攻击者模型包含物理攻击时') : lens.requires) : null),
+    reviews ? null : h('p', { class: 'note' }, t('核实 agent 决定 AI 的发现能否进入清单，不能替换，也不能复制成自定义 agent。')),
+    h('h4', null, t('提示词正文（{n} 词）', { n: lens.words })),
+    lens.id === 'sfr-generic' ? h('p', { class: 'note' }, t('{sfr_id} 和 {sfr_text} 在发送时换成 Security Target 里这条 SFR 的编号和原文。')) : null,
+    h('pre', { class: 'prompt-text' }, lens.body),
+    h('details', null, h('summary', null, t('程序附加在正文后面的部分（回答格式和不可信数据规则；同类 agent 都一样，不能修改）')),
+      h('pre', { class: 'prompt-text' }, lens.appended)),
+    h('h4', null, t('预览一次完整请求')),
+    S.id ? previewForm(lens, previewBox) : h('p', { class: 'muted' }, t('打开一个评估后，可以预览发给模型的完整消息。')),
+    previewBox]);
+}
+
+function previewForm(lens, box) {
+  const verdict = lens.contract === 'verdict';
+  const listId = `agent-choices-${lens.id}`;
+  const input = h('input', { type: 'text', list: listId, spellcheck: 'false', class: 'wide-input', 'aria-label': t('预览的单元'),
+    placeholder: verdict ? t('清单条目，例如 PV-0001（空着：优先级最高的一条）') : t('函数 path::name（空着：第一个函数）') });
+  const choices = h('datalist', { id: listId });
+  const go = async (ev) => {
+    ev.preventDefault();
+    const res = await act(() => post(ep(`/lenses/${encodeURIComponent(lens.id)}/preview`), { target: input.value.trim() }));
+    if (!res) return;
+    fill(choices, res.choices.map((c) => h('option', { value: c })));
+    const tg = res.target;
+    const where = verdict ? `${tg.key} · ${tg.path}:${tg.focus[0]}` : `${tg.path}::${tg.function}`;
+    const sent = res.sent;
+    fill(box,
+      h('p', { class: 'muted small' }, t('单元 {where}，约 {n} token。这只是预览，没有发给模型。', { where, n: res.tokens })),
+      sent && sent.older_version ? h('p', { class: 'small' }, t('{job}（{at}）用 {lens} {old} 审查过这个单元；提示词后来改成了 {now}，旧版本的原文没有保存。下面是现在会发出的请求。', { job: sent.job, at: fmtTime(sent.at), lens: lens.id, old: sent.older_version, now: lens.version })) : null,
+      sent && !sent.older_version ? h('p', { class: sent.identical ? 'ok-text small' : 'small' }, sent.identical
+        ? t('这个 agent 在 {at}（{job}，{model}）看过这个单元：下面就是当时发出的请求，逐字节一致。', { at: fmtTime(sent.at), job: sent.job, model: sent.model })
+        : t('这个 agent 在 {at}（{job}）看过这个单元，但当时的请求和这份预览不完全一致（例如用的是另一条模型通道）。', { at: fmtTime(sent.at), job: sent.job })) : null,
+      res.messages.map((m) => [h('h4', null, m.role === 'system' ? t('系统消息') : t('用户消息')), h('pre', { class: 'prompt-text' }, m.content)]),
+      h('details', null, h('summary', null, t('回答必须符合的 JSON 结构')), h('pre', { class: 'prompt-text' }, JSON.stringify(res.schema, null, 2))));
+  };
+  const form = h('form', { class: 'toolbar', on: { submit: go } }, input, choices, h('button', { class: 'btn', type: 'submit' }, t('生成预览')));
+  if (S.agentTarget) {
+    input.value = S.agentTarget;
+    S.agentTarget = '';
+    go({ preventDefault() {} });
+  }
+  return form;
+}
+
+function startEdit(panel, lens) {
+  const words = (list) => (list || []).join(', ');
+  if (lens && lens.custom) {
+    S.agentEdit = { id: lens.id, title: lens.title, body: lens.body, symbols: words(lens.symbols), rule_families: words(lens.rule_families) };
+  } else if (lens) {
+    S.agentEdit = { id: '', title: t('{title}（定制）', { title: lens.title }), body: lens.body, symbols: words(lens.symbols), rule_families: words(lens.rule_families) };
+  } else {
+    S.agentEdit = { id: '', title: '', body: BLANK_PROMPT, symbols: '', rule_families: '' };
+  }
+  drawAgents(panel);
+}
+
+function agentEditor(panel) {
+  const d = S.agentEdit;
+  const max = S.lenses.max_words;
+  const count = h('span', { class: 'faint small' });
+  const recount = () => {
+    const n = d.body.trim() ? d.body.trim().split(/\s+/).length : 0;
+    count.textContent = t('{n} / {max} 词', { n, max });
+    count.classList.toggle('error-text', n > max);
+  };
+  const input = (key, attrs = {}) => h('input', { type: 'text', value: d[key], spellcheck: 'false', ...attrs, on: { input: (ev) => { d[key] = ev.target.value; } } });
+  const body = h('textarea', { class: 'prompt-edit', rows: 22, spellcheck: 'false', value: d.body, 'aria-label': t('提示词正文'),
+    on: { input: (ev) => { d.body = ev.target.value; recount(); } } });
+  recount();
+  const save = async (ev) => {
+    ev.preventDefault();
+    const res = await act(() => post('api/lenses', { id: d.id, title: d.title, body: d.body, symbols: d.symbols, rule_families: d.rule_families }));
+    if (!res) return;
+    S.agentEdit = null;
+    S.agentSel = res.lens.id;
+    await loadLenses(true);
+    toast(t('已保存 {id}（版本 {version}）', { id: res.lens.id, version: res.lens.version }), 'info');
+    drawAgents(panel);
+  };
+  return section(d.id ? t('编辑 {id}', { id: d.id }) : t('新建自定义 agent'), h('form', { class: 'agent-form', on: { submit: save } },
+    h('label', { class: 'field' }, t('名称'), input('title', { maxlength: '120', required: true })),
+    h('div', { class: 'field' }, h('span', { class: 'row center' }, t('提示词正文'), count), body),
+    h('p', { class: 'note' }, t('写清楚要侧重找什么、什么不算问题、什么样的代码行才算证据。回答格式、行号原文核对和不可信数据规则由程序附加，不用写。中文、英文都可以（内置 agent 用英文）。改过的提示词是新版本：用它再审查同样的代码会重新看，不沿用旧答案。')),
+    h('label', { class: 'field' }, t('关键词（逗号分隔；普通深度下，函数名包含这些词的函数交给它看）'), input('symbols')),
+    h('label', { class: 'field' }, t('负责的工具告警缺陷族（逗号分隔；普通深度下，工具已在函数里报过这些缺陷族时它不再看，留给核实）'), input('rule_families')),
+    h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'submit' }, t('保存')),
+      button(t('取消'), () => { S.agentEdit = null; drawAgents(panel); }, 'btn ghost'))));
+}
+
+async function deleteAgent(panel, lens) {
+  if (!window.confirm(t('删除自定义 agent {id}？用它做过的审查记录会保留。', { id: lens.id }))) return;
+  const res = await act(() => post(`api/lenses/${encodeURIComponent(lens.id)}/delete`));
+  if (!res) return;
+  if (S.reviewForm.lens === lens.id) S.reviewForm.lens = '';
+  S.agentSel = '';
+  await loadLenses(true);
+  drawAgents(panel);
+}
+
+/** Open 覆盖 with this agent chosen for the next review (every function, unless a depth that reads functions was chosen). */
+function useAgent(id) {
+  S.reviewForm.lens = id;
+  if (S.reviewForm.depth === 'quick') S.reviewForm.depth = 'full';
+  setTab('coverage');
+}
+
+/** 审查 Agent with this agent open; with a unit, its preview is built at once (from 证据: the entry shown). */
+function showAgent(id, target = '') {
+  S.agentSel = id;
+  S.agentEdit = null;
+  S.agentTarget = target;
+  setTab('agents');
 }
 
 // -- 任务 ---------------------------------------------------------------------------------------

@@ -33,7 +33,9 @@ def local_models(settings: Settings, *, timeout: float = 5.0) -> dict[str, Any]:
 
     Asks the endpoint's model list only -- no evaluation content, no GPU.  When the list cannot be had, the
     configured review model is the only choice, and ``reason`` says why."""
-    from ..llm.doctor import _models  # noqa: PLC0415 - the doctor's probe already reads both list formats
+    from ..llm.doctor import (
+        _models,  # noqa: PLC0415 - the doctor's probe already reads both list formats
+    )
 
     key = os.environ.get(settings.local_api_key_env, "") if settings.local_api_key_env else ""
     found = _models(settings.local_endpoint.rstrip("/"), key or None, settings.review_model, timeout=timeout)

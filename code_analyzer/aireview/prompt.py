@@ -53,8 +53,7 @@ def build(target: Target, lens: Lens, code: CodeIndex, profile: Profile, *,
         schema = contracts.findings_schema(sfr_ids=sfr_ids, levels=levels, allow_need=allow_need)
     sfr = next((s for s in profile.data.get("sfr", []) if s["id"] == target.sfr_id), None)
     sfr_text = _sfr_wording(sfr) if sfr else ""
-    system = "\n\n".join([lens.text(sfr_id=target.sfr_id, sfr_text=sfr_text),
-                          contracts.instructions(lens.contract, allow_need=allow_need), contracts.DATA_RULE])
+    system = system_message(lens, sfr_id=target.sfr_id, sfr_text=sfr_text, allow_need=allow_need)
     raw = code.lines(target.path, target.line_start, target.line_end)
     lines = {n: escape_untrusted(text) for n, text in raw.items()}
     width = len(str(max(lines))) if lines else 1
@@ -78,6 +77,17 @@ def build(target: Target, lens: Lens, code: CodeIndex, profile: Profile, *,
                      + data_block(text, source=name))
     messages = [{"role": "system", "content": system}, {"role": "user", "content": "\n\n".join(parts)}]
     return Request(messages, schema, shown, lens.contract, lens)
+
+
+def system_message(lens: Lens, *, sfr_id: str = "", sfr_text: str = "", allow_need: bool = True) -> str:
+    """The whole system message of a lens: its guidance, then what the program appends to every lens of its
+    contract.  The page shows exactly this (appended(), marked as not editable)."""
+    return "\n\n".join([lens.text(sfr_id=sfr_id, sfr_text=sfr_text), appended(lens.contract, allow_need=allow_need)])
+
+
+def appended(contract: str, *, allow_need: bool = True) -> str:
+    """The part of the system message no lens writes: the answer format and the untrusted-data rule."""
+    return "\n\n".join([contracts.instructions(contract, allow_need=allow_need), contracts.DATA_RULE])
 
 
 def need_code(code: CodeIndex, names: list[str]) -> list[tuple[str, str]]:

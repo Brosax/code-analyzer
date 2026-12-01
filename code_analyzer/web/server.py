@@ -39,6 +39,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from ..aireview import contracts
+from ..aireview import lenses as lens_mod
+from ..aireview import prompt as lens_prompt
 from ..aireview.code import CodeIndex
 from ..errors import UserError
 from ..evidence import overlays
@@ -55,11 +58,17 @@ from ..kernel.loop import Kernel
 from ..kernel.session import Conversation
 from ..kernel.tools import review_plan
 from ..model.broker import Broker
-from ..model.client import ModelError, disabled_by_env
-from ..model.evaluation import client_for, local_endpoint, local_models, pin_local, public_allowed
+from ..model.client import Endpoint, ModelClient, ModelError, disabled_by_env
+from ..model.evaluation import (
+    client_for,
+    local_endpoint,
+    local_models,
+    pin_local,
+    public_allowed,
+)
 from ..model.probe import latest_probe
 from ..persist import json_bytes
-from ..sesip import active, conclusion
+from ..sesip import active, conclusion, relevance
 from ..sesip import translate as translate_job
 from ..sesip.coverage import coverage
 from ..sesip.diff import compare
@@ -73,6 +82,7 @@ MAX_REVIEW_MINUTES = 240.0
 MODELS_TTL = 60.0                # seconds the model host's list is trusted before asking again
 QUICK_REVIEW_MINUTES = 60.0      # the GPU time an upload's automatic review may use
 MAX_JSON = 1024 * 1024
+MAX_PREVIEW_CHOICES = 500
 MAX_DOCUMENT = 64 * 1024 * 1024
 DOCX_LIMITS = {"unpacked": 200 * 1024 * 1024, "entries": 2000, "part": 50 * 1024 * 1024, "ratio": 100}
 SOURCE_RADIUS = 40
@@ -103,6 +113,8 @@ class App:
         self.codec = _probed_codec(self.settings)
         self._lock = threading.Lock()
         self.sources = upload.sources_root(home())
+        # Custom review agents (lenses written on the page) sit beside the evaluations they serve.
+        lens_mod.use_custom_dir(self.data_root.parent / "lenses")
         # Reconcile once, at startup: a call left open now was left by a process
         # that died.  Never again while serving -- a call open then is this
         # server's own running job.
@@ -207,6 +219,75 @@ class App:
         if body.get("buildctx_from"):
             carry_buildctx(self.workspace(str(body["buildctx_from"])), workspace)
         return {"id": workspace.root.name}
+
+    # -- review agents (lenses) --------------------------------------------------------------
+    def lenses(self) -> dict[str, Any]:
+        """Every review agent with the whole system message it sends: built-ins (read-only) and custom ones."""
+        return {"lenses": [_lens_view(lens) for lens in lens_mod.everything().values()],
+                "max_words": lens_mod.MAX_WORDS, "max_custom": lens_mod.MAX_CUSTOM,
+                "store": str(lens_mod.custom_dir() or "")}
+
+    def _no_review_running(self) -> None:
+        busy = [job for job in self.jobs.running_anywhere() if job.kind in ("review", "quick")]
+        if busy:
+            raise HttpError(409, "an AI review is running; change the agents when it has finished")
+
+    def save_lens(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Create or replace a custom agent.  A built-in one is never changed: copy it into a new one."""
+        lens_id = str(body.get("id") or "").strip()
+        title = str(body.get("title") or "")
+        if lens_id and not lens_mod.is_custom(lens_id):
+            raise HttpError(400, "a built-in agent cannot be changed; save a copy as a new agent")
+        if lens_id and lens_id not in lens_mod.load_custom():
+            raise HttpError(404, f"no custom agent {lens_id}")
+        self._no_review_running()
+        lens = lens_mod.save_custom(lens_id=lens_id or lens_mod.new_custom_id(title), title=title,
+                                    body=str(body.get("body") or ""), symbols=_words(body.get("symbols")),
+                                    rule_families=_words(body.get("rule_families")))
+        return {"lens": _lens_view(lens)}
+
+    def delete_lens(self, lens_id: str) -> None:
+        if lens_id not in lens_mod.load_custom():
+            raise HttpError(404, f"no custom agent {lens_id}")
+        self._no_review_running()
+        lens_mod.delete_custom(lens_id)
+
+    def preview_lens(self, workspace: Workspace, lens_id: str, target_key: str) -> dict[str, Any]:
+        """The exact messages the agent would be sent about one unit of this evaluation -- nothing is sent."""
+        lens = lens_mod.get(lens_id)
+        context = lens_job.setup(workspace)
+        verdict = lens.contract == "verdict"
+        if verdict:
+            listed = [r for r in sorted(context.pvs, key=lambda r: (-int(r.get("priority", 0)), str(r["pv_id"])))
+                      if r.get("partition") in ("main", "unmapped")]
+            choices = [str(r["pv_id"]) for r in listed]
+        else:
+            functions = list(context.code.functions())
+            in_toe = [f for f in functions if context.profile.module_of(f.path) is not None] or functions
+            choices = [f.key for f in in_toe]
+        if not choices:
+            raise HttpError(409, "nothing to show: the list is empty" if verdict else "no functions were found")
+        key = target_key or choices[0]
+        if key not in choices:
+            raise HttpError(400, f"{key} is not one of this evaluation's "
+                                 + ("list entries" if verdict else "functions"))
+        plan = relevance.plan(pvs=context.pvs, code=context.code, profile=context.profile, reviewed=set(),
+                              targets=[key], lens="" if verdict else lens_id)
+        if not plan.targets:
+            raise HttpError(409, f"{key} cannot be shown ({', '.join(plan.skipped) or 'not readable'})")
+        target = plan.targets[0]
+        # When this agent, at this version, already looked at the unit, show that look: the context lines a
+        # plan writes (why the unit was chosen, the SFR) are the ones it was sent with.
+        sent, older = _last_look(workspace, target, lens)
+        if sent is not None:
+            target.reasons = [str(r) for r in sent.get("reasons") or []] or target.reasons
+            target.sfr_id, target.module = str(sent.get("sfr_id") or ""), str(sent.get("module") or target.module)
+        candidate = lens_job.candidate_for(context, target) if verdict else None
+        request = lens_prompt.build(target, lens, context.code, context.profile, candidate=candidate)
+        return {"lens": lens.id, "target": target.as_dict(), "choices": choices[:MAX_PREVIEW_CHOICES],
+                "messages": request.messages, "schema": request.schema,
+                "tokens": lens_prompt.estimate_tokens(request),
+                "sent": _sent_view(sent, request, lens, self.settings.local_endpoint) or older}
 
     # -- the conversation -------------------------------------------------------------------
     def models(self) -> dict[str, Any]:
@@ -479,6 +560,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
         (re.compile(rf"/api/e/({_ID})/conclusion"), "conclusion"),
         (re.compile(rf"/api/e/({_ID})/conclusion\.md"), "conclusion_md"),
         (re.compile(rf"/api/e/({_ID})/diff"), "diff"),
+        (re.compile(r"/api/lenses"), "lenses"),
     ]
     routes_post: list[tuple[re.Pattern[str], str]] = [
         (re.compile(r"/api/evaluations"), "create"),
@@ -504,6 +586,9 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
         (re.compile(rf"/api/e/({_ID})/allow_public_model"), "allow_public"),
         (re.compile(rf"/api/e/({_ID})/compile_db/propose"), "compile_db_propose"),
         (re.compile(rf"/api/e/({_ID})/compile_db/run"), "compile_db_run"),
+        (re.compile(r"/api/lenses"), "lens_save"),
+        (re.compile(r"/api/lenses/(custom-[a-z0-9-]{1,41})/delete"), "lens_delete"),
+        (re.compile(rf"/api/e/({_ID})/lenses/([a-z0-9-]{{1,48}})/preview"), "lens_preview"),
     ]
 
     class Handler(BaseHTTPRequestHandler):
@@ -674,6 +759,9 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             finally:
                 if store is not None:
                     store.close()
+
+        def get_lenses(self, *, query: dict[str, str]) -> None:
+            self._json(200, app.lenses())
 
         def get_conclusion(self, evaluation: str, *, query: dict[str, str]) -> None:
             self._json(200, {"conclusion": app.conclusion(app.workspace(evaluation), self._lang())})
@@ -955,6 +1043,9 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
 
         def _review_arguments(self) -> dict[str, Any]:
             body = self._json_body()
+            lens = str(body.get("lens") or "")
+            if lens and (lens not in lens_mod.everything() or lens_mod.get(lens).contract != "findings"):
+                raise HttpError(400, f"{lens} is not an agent that reviews code")
             focus = body.get("focus") if isinstance(body.get("focus"), dict) else {}
             return {"focus": {k: str(focus[k]) for k in ("sfr", "module", "partition") if focus.get(k)},
                     "targets": [str(t) for t in body.get("targets") or [] if isinstance(t, str)][:200],
@@ -962,6 +1053,21 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                     "lens": str(body.get("lens") or ""), "budget_minutes": body.get("budget_minutes"),
                     "channel": "public" if body.get("channel") == "public" else "local",
                     "model": str(body.get("model") or "")[:200]}
+
+        def post_lens_save(self) -> None:
+            self._json(200, app.save_lens(self._json_body()))
+
+        def post_lens_delete(self, lens_id: str) -> None:
+            self._json_body()
+            app.delete_lens(lens_id)
+            self._json(200, {"deleted": lens_id})
+
+        def post_lens_preview(self, evaluation: str, lens_id: str) -> None:
+            body = self._json_body()
+            try:
+                self._json(200, app.preview_lens(app.workspace(evaluation), lens_id, str(body.get("target") or "")))
+            except UserError as error:
+                raise HttpError(409, str(error)) from None
 
         def post_review_plan(self, evaluation: str) -> None:
             arguments = self._review_arguments()
@@ -1089,6 +1195,51 @@ def _public_view(workspace: Workspace, settings: Settings) -> dict[str, Any]:
     return {"configured": settings.has_public_model, "allowed": allowed, "reason": reason,
             "switched_on": bool(workspace.evaluation.get("allow_public_model")),
             "model": settings.public_model, "host": urlsplit(endpoint).hostname if endpoint else ""}
+
+
+def _lens_view(lens: lens_mod.Lens) -> dict[str, Any]:
+    return {"id": lens.id, "title": lens.title, "version": lens.version, "contract": lens.contract,
+            "custom": lens.custom, "sfr_catalogue": list(lens.sfr_catalogue), "rule_families": list(lens.rule_families),
+            "symbols": list(lens.symbols), "requires": lens.requires, "body": lens.body,
+            "words": len(lens.body.split()), "appended": lens_prompt.appended(lens.contract)}
+
+
+def _last_look(workspace: Workspace, target: Any,
+               lens: lens_mod.Lens) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """(the latest answered look by this lens version at this unit's current text, or None;
+    when there is none, the latest look by an earlier version of the lens, said as such -- its prompt
+    text is not kept, so it cannot be shown)."""
+    looks = [r for r in workspace.ledger.of("ai_review")
+             if r.get("tier") == target.tier and r.get("key") == target.key and r.get("lens") == lens.id
+             and r.get("text_sha") == target.text_sha and r.get("status") in ("done", "cached")]
+    same = [r for r in looks if r.get("lens_version") == lens.version and r.get("prompt_sha256")]
+    if same:
+        return same[-1], None
+    if looks:
+        last = looks[-1]
+        return None, {"at": last.get("at"), "job": last.get("job"), "model": last.get("model"),
+                      "older_version": str(last.get("lens_version") or "")}
+    return None, None
+
+
+def _sent_view(record: dict[str, Any] | None, request: Any, lens: lens_mod.Lens,
+               endpoint: str) -> dict[str, Any] | None:
+    """Whether the preview is byte for byte the request that look sent (through the local channel): the same
+    body hashes the same.  Nothing is sent; the client only builds the body."""
+    if record is None:
+        return None
+    body = ModelClient(Endpoint(endpoint, str(record.get("model") or ""))).body(
+        request.messages, max_tokens=lens_job.LOCAL_MAX_TOKENS[lens.contract],
+        response_format=contracts.response_format(request.contract, request.schema))
+    return {"at": record.get("at"), "job": record.get("job"), "model": record.get("model"),
+            "identical": hashlib.sha256(json_bytes(body)).hexdigest() == record.get("prompt_sha256")}
+
+
+def _words(value: Any) -> list[str]:
+    """A list of words from the page: a JSON list, or one string separated by commas or new lines."""
+    if isinstance(value, list):
+        return [str(v) for v in value if isinstance(v, (str, int, float))]
+    return [part for part in re.split(r"[,\n，、]", str(value or "")) if part.strip()]
 
 
 def _review_summary(workspace: Workspace) -> dict[str, int]:
