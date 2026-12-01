@@ -558,8 +558,8 @@ def _notes(workspace: Workspace, store: Store, manifest: dict[str, Any] | None, 
         notes.append(tr(lang, "，").join(parts) + tr(lang, "。"))
         if full_left:
             reason, _ = full_left.most_common(1)[0]
-            notes.append(tr(lang, "全面审查（每个函数都读）还有 {n} 次没有做（{why}）；网页上发起的审查不包含这部分，"
-                                  "给它的 GPU 时间不会用在这里。", n=sum(full_left.values()), why=_reason_text(reason, lang)))
+            notes.append(tr(lang, "全面审查（每个函数都读）还有 {n} 次没有做（{why}）；普通审查不包含这部分，"
+                                  "要在“开始 AI 审查”里选“全面审查”深度接着做。", n=sum(full_left.values()), why=_reason_text(reason, lang)))
     return notes
 
 

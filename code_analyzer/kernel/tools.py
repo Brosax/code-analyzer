@@ -293,9 +293,12 @@ def review_plan(workspace: Workspace, arguments: dict[str, Any]) -> dict[str, An
     plan = lens_job.make_plan(context, focus=arguments.get("focus") or {}, targets=arguments.get("targets") or [],
                               depth=str(arguments.get("depth") or "normal"), lens=str(arguments.get("lens") or ""))
     seconds, basis = lens_job.estimate(workspace, plan)
-    minutes = max(1, min(REVIEW_MAX_MINUTES, math.ceil(seconds * 1.2 / 60))) if plan.targets else 0
+    needed = math.ceil(seconds * 1.2 / 60) if plan.targets else 0
+    minutes = max(1, min(REVIEW_MAX_MINUTES, needed)) if plan.targets else 0
+    # A plan longer than one run may take (a full review) is done in several: each run skips what is done.
     return {"counts": plan.counts(), "skipped": plan.skipped, "estimate_seconds": round(seconds),
-            "basis": basis, "budget_minutes": minutes, "targets": len(plan.targets),
+            "basis": basis, "budget_minutes": minutes, "needed_minutes": needed, "max_minutes": REVIEW_MAX_MINUTES,
+            "targets": len(plan.targets),
             "sample": [t.as_dict() for t in plan.targets[:15]], "grant": granted_seconds(workspace)}
 
 

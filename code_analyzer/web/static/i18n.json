@@ -483,7 +483,12 @@
   "：": ": ",
   "；": "; ",
   "；可沿用的处置 {n} 条": "; dispositions that carry over {n}",
-  "正在给 splint 补上头文件路径并重新分析": "Giving splint its include paths and analysing again"
+  "正在给 splint 补上头文件路径并重新分析": "Giving splint its include paths and analysing again",
+  "全面审查：核实条目 + 每个函数都读一遍（耗时最长，可分几次跑完）": "full review: verify entries + read every function once (longest; can take several runs)",
+  "超过单次上限 {max} 分钟，要分约 {runs} 次跑完：再开一次同样的审查会接着做，做过的不重做。": "more than the {max}-minute limit for one run, so about {runs} runs: starting the same review again carries on, and nothing already done is redone.",
+  "，核实按最近 {n} 次核实平均 {s} 秒/次": "; verifies at the last {n} verifies' average of {s} s each",
+  "，初看按最近 {n} 次初看平均 {s} 秒/次": "; first looks at the last {n} first looks' average of {s} s each",
+  "；另留 {n} 次 AI 发现的二次复核（{s} 秒/次）": "; plus {n} second looks at AI findings reserved ({s} s each)"
  },
  "es": {
   " + 低于阈值 ": " + bajo el umbral ",
@@ -968,6 +973,11 @@
   "：": ": ",
   "；": "; ",
   "；可沿用的处置 {n} 条": "; disposiciones reutilizables {n}",
-  "正在给 splint 补上头文件路径并重新分析": "Dando a splint sus rutas de cabeceras y analizando de nuevo"
+  "正在给 splint 补上头文件路径并重新分析": "Dando a splint sus rutas de cabeceras y analizando de nuevo",
+  "全面审查：核实条目 + 每个函数都读一遍（耗时最长，可分几次跑完）": "revisión completa: verificar entradas + leer cada función una vez (la más larga; puede requerir varias ejecuciones)",
+  "超过单次上限 {max} 分钟，要分约 {runs} 次跑完：再开一次同样的审查会接着做，做过的不重做。": "supera el límite de {max} minutos por ejecución, así que hacen falta unas {runs} ejecuciones: lanzar de nuevo la misma revisión continúa y no repite lo ya hecho.",
+  "，核实按最近 {n} 次核实平均 {s} 秒/次": "; verificaciones a la media de las últimas {n} verificaciones, {s} s cada una",
+  "，初看按最近 {n} 次初看平均 {s} 秒/次": "; primeras revisiones a la media de las últimas {n}, {s} s cada una",
+  "；另留 {n} 次 AI 发现的二次复核（{s} 秒/次）": "; y {n} segundas revisiones de hallazgos de la IA reservadas ({s} s cada una)"
  }
 }

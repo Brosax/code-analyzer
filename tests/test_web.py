@@ -296,6 +296,23 @@ def test_review_is_planned_by_the_page_and_started_only_with_a_budget(server: Ap
     assert view["listed"] == 1 and view["verified"] == 0 and view["triage"]["partition_main"] == 1
 
 
+def test_the_page_plans_a_full_review_and_says_when_it_takes_more_than_one_run(
+        server: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from code_analyzer.jobs import lens_job  # noqa: PLC0415
+    client = Client(server).login()
+    evaluation, _workspace = _evaluation(server, client, tmp_path)
+    client.post(f"/api/e/{evaluation}/run_tools", {}, expect=202)
+    _wait(client, evaluation)
+    normal = client.post(f"/api/e/{evaluation}/review/plan", {"depth": "normal"})["plan"]
+    full = client.post(f"/api/e/{evaluation}/review/plan", {"depth": "full"})["plan"]
+    assert full["targets"] > normal["targets"] and full["max_minutes"] == 240
+    assert full["needed_minutes"] == full["budget_minutes"] <= full["max_minutes"]
+    # ten hours of looks: one run gets the most it may take, and the plan says what the whole needs
+    monkeypatch.setattr(lens_job, "estimate", lambda _ws, _plan: (36000.0, "估算：测试"))
+    long = client.post(f"/api/e/{evaluation}/review/plan", {"depth": "full"})["plan"]
+    assert long["budget_minutes"] == 240 and long["needed_minutes"] == 720
+
+
 def test_an_unpinned_evaluation_is_pinned_by_a_click(server: App, tmp_path: Path) -> None:
     client = Client(server).login()
     evaluation, workspace = _evaluation(server, client, tmp_path)

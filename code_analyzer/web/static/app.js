@@ -100,7 +100,8 @@ const BLOCK_KIND = {
 };
 const JOB_KIND = { quick: '自动审查', static: '跑工具', extract: '档案抽取', reindex: '重建清单', patch: '构建上下文补丁', review: 'AI 审查', compile_db: '编译数据库' };
 const VERDICT = { CONFIRMED: '成立', LIKELY: '可能成立', UNCERTAIN: '无法判定', FALSE_POSITIVE: 'AI 认为误报', none: '未核实' };
-const DEPTH = { quick: '只核实清单条目（T1）', normal: '核实条目 + 查看无告警的 SFR 相关代码（T1 + T2）' };
+const DEPTH = { quick: '只核实清单条目（T1）', normal: '核实条目 + 查看无告警的 SFR 相关代码（T1 + T2）',
+  full: '全面审查：核实条目 + 每个函数都读一遍（耗时最长，可分几次跑完）' };
 const JOB_STATUS = { running: '运行中', finished: '已完成', failed: '失败', stopped: '已停止' };
 const WHY = { level: '等级', strong_sfr: '强 SFR 关联', tsfi_near: '靠近 TSFI', security_family: '安全相关缺陷族',
   engines_agree: '多引擎一致', build_aware: '构建感知' };
@@ -1342,7 +1343,10 @@ async function planReview(args, box) {
     fill(box, h('span', { class: 'muted' }, t('没有需要审查的单元（{why}）。', { why: Object.entries(plan.skipped).map(([k, n]) => `${k} ${n}`).join(t('；')) || t('范围为空') })));
     return;
   }
-  const minutes = h('input', { type: 'number', min: '1', max: '240', value: String(plan.budget_minutes), class: 'small num-input', 'aria-label': t('GPU 额度（分钟）') });
+  const max = plan.max_minutes || 240;
+  const minutes = h('input', { type: 'number', min: '1', max: String(max), value: String(plan.budget_minutes), class: 'small num-input', 'aria-label': t('GPU 额度（分钟）') });
+  // Longer than one run may take: say so, and that the next run of the same review carries on.
+  const runs = plan.needed_minutes > max ? Math.ceil(plan.needed_minutes / max) : 1;
   const start = button(t('开始审查'), async () => {
     start.disabled = true;
     const out = await act(() => post(ep('/review/start'), { ...args, budget_minutes: Number(minutes.value) }));
@@ -1353,16 +1357,26 @@ async function planReview(args, box) {
   fill(box,
     h('span', null, t('核实 {t1} 条、查看 {t2} 个单元；约 {time} GPU', { t1: plan.counts.T1, t2: plan.counts.T2, time: fmtElapsed(plan.estimate_seconds) })),
     h('span', { class: 'faint small' }, estimateText(plan.basis)),
+    runs > 1 ? h('span', { class: 'small' }, t('超过单次上限 {max} 分钟，要分约 {runs} 次跑完：再开一次同样的审查会接着做，做过的不重做。', { max, runs })) : null,
     h('label', { class: 'row center small' }, t('GPU 额度'), minutes, t('分钟')), start);
 }
 
 /** The plan's estimate is labelled by lens_job in Chinese; say it in the page's language. */
 function estimateText(basis) {
-  let m = /最近 (\d+) 次审查平均 (\d+) 秒/.exec(basis || '');
-  if (m) return t('估算：本评估最近 {n} 次审查平均 {s} 秒/次', { n: m[1], s: m[2] });
-  m = /按实测 (\d+) token\/s 读入、每次回答约 (\d+) 秒/.exec(basis || '');
-  if (m) return t('估算：按实测 {rate} token/s 读入、每次回答约 {s} 秒', { rate: m[1], s: m[2] });
-  return basis;
+  const text = basis || '';
+  let head = null;
+  let m = /最近 (\d+) 次审查平均 (\d+) 秒/.exec(text);
+  if (m) head = t('估算：本评估最近 {n} 次审查平均 {s} 秒/次', { n: m[1], s: m[2] });
+  m = /按实测 (\d+) token\/s 读入、每次回答约 (\d+) 秒/.exec(text);
+  if (m) head = t('估算：按实测 {rate} token/s 读入、每次回答约 {s} 秒', { rate: m[1], s: m[2] });
+  if (head === null) return basis;
+  m = /核实按最近 (\d+) 次核实平均 (\d+) 秒/.exec(text);
+  if (m) head += t('，核实按最近 {n} 次核实平均 {s} 秒/次', { n: m[1], s: m[2] });
+  m = /初看按最近 (\d+) 次初看平均 (\d+) 秒/.exec(text);
+  if (m) head += t('，初看按最近 {n} 次初看平均 {s} 秒/次', { n: m[1], s: m[2] });
+  m = /另留 (\d+) 次 AI 发现的二次复核（(\d+) 秒/.exec(text);
+  if (m) head += t('；另留 {n} 次 AI 发现的二次复核（{s} 秒/次）', { n: m[1], s: m[2] });
+  return head;
 }
 
 function whyList(pv) {

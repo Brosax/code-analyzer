@@ -210,9 +210,9 @@ ES: dict[str, Any] = {
     "{n} 次回答不合格被丢弃": {"one": "1 respuesta no superó los controles y se descartó",
                          "other": "{n} respuestas no superaron los controles y se descartaron"},
     "{n} 次没有排上（{why}）": {"one": "1 no se programó ({why})", "other": "{n} no se programaron ({why})"},
-    "全面审查（每个函数都读）还有 {n} 次没有做（{why}）；网页上发起的审查不包含这部分，给它的 GPU 时间不会用在这里。": {
-        "one": "1 revisión de la revisión completa (se lee cada función) no se hizo ({why}); una revisión lanzada desde la página no la incluye, así que el tiempo de GPU asignado allí no se gasta en ella.",
-        "other": "{n} revisiones de la revisión completa (se lee cada función) no se hicieron ({why}); una revisión lanzada desde la página no las incluye, así que el tiempo de GPU asignado allí no se gasta en ellas."},
+    "全面审查（每个函数都读）还有 {n} 次没有做（{why}）；普通审查不包含这部分，要在“开始 AI 审查”里选“全面审查”深度接着做。": {
+        "one": "1 revisión de la revisión completa (se lee cada función) no se hizo ({why}); una revisión normal no la incluye; elija la profundidad «revisión completa» en «Iniciar una revisión de IA» para continuar.",
+        "other": "{n} revisiones de la revisión completa (se lee cada función) no se hicieron ({why}); una revisión normal no las incluye; elija la profundidad «revisión completa» en «Iniciar una revisión de IA» para continuar."},
     "时间额度用完": "se agotó el tiempo asignado",
     "函数太长，超出模型窗口": "función demasiado larga para la ventana del modelo",
     "原因未记录": "motivo no registrado",
