@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>code-analyzer 架构总览</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+*, *::before, *::after { box-sizing: border-box; }
+html { color-scheme: light; }
+body { margin: 0; }
+/* 布局：单栏技术说明书，左对齐；图在全宽卡里，可横向滚动 */
+:root {
+  --bg: #f5f7f9;
+  --panel: #ffffff;
+  --fg: #17212b;
+  --muted: #5b6875;
+  --line: #c9d2db;
+  --band: #e9eef3;
+  --accent: #1f5fa8;     /* 结构、链接 */
+  --gpu: #b8670d;        /* 模型 / GPU 路径 */
+  --gpu-soft: #fbf0e2;
+  --ok: #2f7d4f;
+  --risk: #b3362f;
+  --font-body: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #11161c; --panel: #18202a; --fg: #e3e9ef; --muted: #96a3b0; --line: #34414f;
+    --band: #1d2732; --accent: #7fb0ea; --gpu: #f0a64a; --gpu-soft: #2c2215; --ok: #6cc28e; --risk: #ef7d73;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #11161c; --panel: #18202a; --fg: #e3e9ef; --muted: #96a3b0; --line: #34414f;
+  --band: #1d2732; --accent: #7fb0ea; --gpu: #f0a64a; --gpu-soft: #2c2215; --ok: #6cc28e; --risk: #ef7d73;
+  color-scheme: dark;
+}
+body {
+  background: var(--bg); color: var(--fg);
+  font-family: var(--font-body); font-size: 15px; line-height: 1.7;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+main { max-width: 1000px; margin: 0 auto; padding-block: 40px 64px; display: grid; gap: 40px; }
+h1, h2, h3 { text-wrap: balance; line-height: 1.3; margin: 0; }
+h1 { font-size: 30px; font-weight: 700; }
+h2 { font-size: 21px; font-weight: 700; }
+h3 { font-size: 16px; font-weight: 700; }
+p { margin: 0; max-width: 68ch; }
+code, .mono { font-family: var(--font-mono); font-size: 0.88em; }
+code { background: var(--band); padding: 1px 5px; border-radius: 4px; }
+section { display: grid; gap: 14px; min-width: 0; }
+.eyebrow { font-family: var(--font-mono); font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); }
+.lead { color: var(--muted); font-size: 16px; }
+header { display: grid; gap: 10px; }
+
+.facts { display: flex; flex-wrap: wrap; gap: 8px; }
+.fact { border: 1px solid var(--line); border-radius: 999px; padding: 2px 12px; font-size: 13px; color: var(--muted); background: var(--panel); }
+.fact b { color: var(--fg); font-weight: 500; }
+
+figure { margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; display: grid; gap: 10px; min-width: 0; }
+.scroll { overflow-x: auto; }
+.scroll svg { display: block; width: 100%; min-width: 760px; height: auto; }
+figcaption { color: var(--muted); font-size: 13.5px; }
+
+/* SVG 元素的主题样式（页面 CSS 作用于内联 SVG） */
+svg text { font-family: var(--font-body); fill: var(--fg); font-size: 13px; }
+svg .t-sm { font-size: 11.5px; fill: var(--muted); }
+svg .t-mono { font-family: var(--font-mono); font-size: 11.5px; fill: var(--muted); }
+svg .t-layer { font-size: 12px; fill: var(--muted); letter-spacing: 0.06em; }
+svg .t-b { font-weight: 700; }
+svg .t-gpu { fill: var(--gpu); font-weight: 500; }
+svg .t-risk { fill: var(--risk); font-weight: 700; }
+svg .t-ok { fill: var(--ok); font-weight: 700; }
+svg .band { fill: var(--band); stroke: none; }
+svg .box { fill: var(--panel); stroke: var(--line); stroke-width: 1.2; }
+svg .box-acc { fill: var(--panel); stroke: var(--accent); stroke-width: 1.6; }
+svg .box-gpu { fill: var(--gpu-soft); stroke: var(--gpu); stroke-width: 1.6; }
+svg .box-ext { fill: none; stroke: var(--line); stroke-width: 1.2; stroke-dasharray: 5 4; }
+svg .arr { stroke: var(--muted); stroke-width: 1.4; fill: none; }
+svg .arr-gpu { stroke: var(--gpu); stroke-width: 2; fill: none; }
+svg .arr-drop { stroke: var(--risk); stroke-width: 1.4; fill: none; stroke-dasharray: 5 4; }
+svg .head { fill: var(--muted); }
+svg .head-gpu { fill: var(--gpu); }
+svg .head-drop { fill: var(--risk); }
+svg .brace { stroke: var(--muted); stroke-width: 1.2; fill: none; }
+svg .brace-gpu { stroke: var(--gpu); stroke-width: 1.6; fill: none; }
+
+.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+table { border-collapse: collapse; width: 100%; min-width: 640px; font-size: 14px; }
+th, td { text-align: left; padding: 9px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 12px; color: var(--muted); font-weight: 500; letter-spacing: 0.04em; background: var(--band); }
+tr:last-child td { border-bottom: 0; }
+td.num { text-align: right; font-variant-numeric: tabular-nums; font-family: var(--font-mono); font-size: 13px; white-space: nowrap; }
+td.pkg { font-family: var(--font-mono); font-size: 13px; white-space: nowrap; color: var(--accent); }
+
+.rules { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 12px; }
+.rule { border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; background: var(--panel); display: grid; gap: 6px; align-content: start; min-width: 0; }
+.rule p { font-size: 14px; color: var(--muted); }
+.rule .where { font-family: var(--font-mono); font-size: 12px; color: var(--accent); }
+
+.note { border-left: 3px solid var(--gpu); background: var(--gpu-soft); padding: 12px 16px; border-radius: 0 8px 8px 0; display: grid; gap: 6px; }
+.note p { font-size: 14px; }
+footer { color: var(--muted); font-size: 13px; border-top: 1px solid var(--line); padding-top: 14px; }
+</style>
+</head>
+<body>
+
+<main>
+  <header>
+    <div class="eyebrow">code-analyzer · main @ 65410a6 · 2026-12-01</div>
+    <h1>code-analyzer 架构总览</h1>
+    <p class="lead">上传一小段 C/C++ 厂商源码，先用三件静态工具扫，再让本地 GPU 上的模型逐条复核、逐个函数通读，最后给出一页结论：有风险、未发现风险、可以优化。</p>
+    <div class="facts">
+      <span class="fact">语言 <b>Python 3.11，标准库为主</b></span>
+      <span class="fact">入口 <b>网页 + CLI</b></span>
+      <span class="fact">分析器 <b>cppcheck 2.13 · flawfinder 2.20 · splint 3.1.2</b></span>
+      <span class="fact">模型 <b>qwen3.8-27b-uncensored（经 LiteLLM）</b></span>
+    </div>
+  </header>
+
+  <section>
+    <div class="eyebrow">01 · 分层</div>
+    <h2>模块怎么分层</h2>
+    <p>v3 的代码分五层。网页和 CLI 只是入口；对话 agent（<code>kernel/</code>）和后台任务（<code>jobs/</code>）负责编排；证据、SESIP 档案、AI 审查和导出是领域逻辑；分析器适配和模型出口在最底下，分别通向本机二进制和模型网关。</p>
+    <figure>
+      <div class="scroll">
+        <svg viewBox="0 0 960 560" role="img" aria-label="v3 分层架构：网页驱动对话 agent 和后台任务，CLI 的 evaluate 直接调证据层；编排层使用证据、档案、导出、AI 审查四个领域包；证据层调用分析器适配；对话（P0）和后台审查（P1）的模型请求只经 model 包一个出口，再到 LiteLLM 网关；领域层把记录只追加写入评估工作区。">
+          <defs>
+            <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head"/></marker>
+            <marker id="ahg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head-gpu"/></marker>
+          </defs>
+
+          <!-- 层标签 -->
+          <text x="20" y="58" class="t-layer">入口</text>
+          <text x="20" y="168" class="t-layer">编排</text>
+          <text x="20" y="278" class="t-layer">领域</text>
+          <text x="20" y="388" class="t-layer">执行</text>
+          <text x="20" y="508" class="t-layer">进程外</text>
+
+          <!-- 层底色 -->
+          <rect x="114" y="16" width="578" height="76" rx="8" class="band"/>
+          <rect x="114" y="126" width="578" height="76" rx="8" class="band"/>
+          <rect x="114" y="236" width="578" height="76" rx="8" class="band"/>
+          <rect x="114" y="346" width="578" height="76" rx="8" class="band"/>
+
+          <!-- 入口 -->
+          <rect x="130" y="24" width="265" height="60" rx="6" class="box"/>
+          <text x="146" y="49" class="t-b">CLI</text>
+          <text x="146" y="69" class="t-mono">cli.py · evaluate（无头）</text>
+          <rect x="415" y="24" width="265" height="60" rx="6" class="box-acc"/>
+          <text x="431" y="49" class="t-b">网页服务 web/</text>
+          <text x="431" y="69" class="t-mono">server · blocks · upload · SSE</text>
+
+          <!-- 编排 -->
+          <rect x="130" y="134" width="265" height="60" rx="6" class="box"/>
+          <text x="146" y="159" class="t-b">后台任务 jobs/</text>
+          <text x="146" y="179" class="t-mono">quick · static · review · patch …</text>
+          <rect x="415" y="134" width="265" height="60" rx="6" class="box"/>
+          <text x="431" y="159" class="t-b">对话 agent kernel/</text>
+          <text x="431" y="179" class="t-mono">loop · 7 个工具 · 批准卡</text>
+
+          <!-- 领域 -->
+          <rect x="130" y="244" width="127" height="60" rx="6" class="box"/>
+          <text x="142" y="269" class="t-b">evidence/</text>
+          <text x="142" y="289" class="t-sm">发现·分诊·接地</text>
+          <rect x="271" y="244" width="127" height="60" rx="6" class="box"/>
+          <text x="283" y="269" class="t-b">sesip/</text>
+          <text x="283" y="289" class="t-sm">档案·PV·结论</text>
+          <rect x="412" y="244" width="127" height="60" rx="6" class="box"/>
+          <text x="424" y="269" class="t-b">export/</text>
+          <text x="424" y="289" class="t-sm">xlsx·csv·md</text>
+          <rect x="553" y="244" width="127" height="60" rx="6" class="box"/>
+          <text x="565" y="269" class="t-b">aireview/</text>
+          <text x="565" y="289" class="t-sm">15 个 lens</text>
+
+          <!-- 执行 -->
+          <rect x="130" y="354" width="265" height="60" rx="6" class="box"/>
+          <text x="146" y="379" class="t-b">分析器适配 tools/</text>
+          <text x="146" y="399" class="t-mono">cppcheck · flawfinder · splint</text>
+          <rect x="415" y="354" width="265" height="60" rx="6" class="box-gpu"/>
+          <text x="431" y="379" class="t-b">模型出口 model/（唯一）</text>
+          <text x="431" y="399" class="t-mono">broker · egress · client · record</text>
+
+          <!-- 右栏：工作区 -->
+          <rect x="740" y="244" width="200" height="60" rx="6" class="box-ext"/>
+          <text x="756" y="269" class="t-b">评估工作区</text>
+          <text x="756" y="289" class="t-mono">ledger.jsonl · index.sqlite</text>
+
+          <!-- 进程外 -->
+          <rect x="130" y="474" width="265" height="60" rx="6" class="box-ext"/>
+          <text x="146" y="499" class="t-b">分析器二进制</text>
+          <text x="146" y="519" class="t-mono">~/.local/bin</text>
+          <rect x="415" y="474" width="265" height="60" rx="6" class="box-ext"/>
+          <text x="431" y="499" class="t-b">LiteLLM 网关</text>
+          <text x="431" y="519" class="t-mono">/litellm/v1 · 本地 GPU 模型</text>
+
+          <!-- 入口 → 编排 / 领域 -->
+          <path d="M130,62 H122 V272 H128" class="arr" marker-end="url(#ah)"/>
+          <line x1="560" y1="84" x2="560" y2="132" class="arr" marker-end="url(#ah)"/>
+          <text x="568" y="113" class="t-sm">对话消息</text>
+          <line x1="440" y1="84" x2="372" y2="132" class="arr" marker-end="url(#ah)"/>
+          <text x="410" y="122" class="t-sm">上传 / 按钮</text>
+
+          <!-- 编排 → 领域 -->
+          <line x1="262" y1="194" x2="262" y2="234" class="arr" marker-end="url(#ah)"/>
+          <text x="254" y="219" class="t-sm" text-anchor="end">写证据</text>
+          <line x1="620" y1="194" x2="620" y2="234" class="arr" marker-end="url(#ah)"/>
+          <text x="628" y="219" class="t-sm">list / show</text>
+
+          <!-- 领域 → 执行 / 工作区 -->
+          <line x1="194" y1="304" x2="194" y2="352" class="arr" marker-end="url(#ah)"/>
+          <text x="202" y="333" class="t-sm">跑分析器</text>
+          <line x1="692" y1="274" x2="738" y2="274" class="arr" marker-end="url(#ah)"/>
+          <text x="716" y="266" class="t-sm" text-anchor="middle">只追加</text>
+
+          <!-- 执行 → 进程外 -->
+          <line x1="262" y1="414" x2="262" y2="472" class="arr" marker-end="url(#ah)"/>
+          <text x="270" y="448" class="t-sm">子进程，argv 固定</text>
+          <line x1="548" y1="414" x2="548" y2="472" class="arr-gpu" marker-end="url(#ahg)"/>
+          <text x="556" y="448" class="t-gpu">出站检查后 SSE</text>
+
+          <!-- 模型请求（高亮）：P1 从 jobs，P0 从 kernel，穿过领域层的空隙 -->
+          <path d="M380,194 V216 H405 V384 H413" class="arr-gpu" marker-end="url(#ahg)"/>
+          <text x="398" y="334" class="t-gpu" text-anchor="end">P1 审查</text>
+          <line x1="546" y1="194" x2="546" y2="352" class="arr-gpu" marker-end="url(#ahg)"/>
+          <text x="554" y="334" class="t-gpu">P0 对话</text>
+        </svg>
+      </div>
+      <figcaption>橙色是模型请求。对话回合（P0，来自 kernel/）和后台审查（P1，由 jobs/ 用 aireview/ 的 lens 组好提示后发出）走同一个出口 <code>model/broker.py</code>：P0 到达时，正在跑的 P1 被断开、退还额度、重新排队。agent 的 <code>run_tools</code> 和 <code>review</code> 不在对话里执行，而是变成 jobs/ 里的一个任务。CLI 的 <code>evaluate</code> 直接调 <code>evidence/analyze.py</code>，不经过任务队列。</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <div class="eyebrow">02 · 流程</div>
+    <h2>上传后自动跑的一次审查</h2>
+    <p>网页上传源码后自动启动 <code>quick</code> 任务。先跑工具（只占 CPU），再用本地模型以 <code>full</code> 深度审查（清单里每一条都复核，每个函数都读，额度 60 分钟）。结论页由 <code>sesip/conclusion.py</code> 从索引和 ledger 算出来，不调模型。</p>
+    <figure>
+      <div class="scroll">
+        <svg viewBox="0 0 960 300" role="img" aria-label="quick 任务的流程：上传、静态工具、补构建上下文、分诊聚类只占 CPU；复核与通读用本地 GPU 模型；接地校验是确定性检查，通过的进入一页结论，失败的保留但不进清单。">
+          <defs>
+            <marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head"/></marker>
+            <marker id="ah2g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head-gpu"/></marker>
+            <marker id="ah2d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head-drop"/></marker>
+          </defs>
+
+          <!-- 分段括号 -->
+          <path d="M172,30 v-8 h452 v8" class="brace"/>
+          <text x="398" y="16" class="t-sm" text-anchor="middle">静态，只占 CPU，自动运行</text>
+          <path d="M652,30 v-8 h136 v8" class="brace-gpu"/>
+          <text x="720" y="16" class="t-gpu" text-anchor="middle" style="font-size:11.5px">本地 GPU 模型</text>
+
+          <!-- 六个节点：w=136, gap=24, 起点 12 -->
+          <rect x="12" y="40" width="136" height="76" rx="6" class="box-acc"/>
+          <text x="80" y="68" class="t-b" text-anchor="middle">上传源码</text>
+          <text x="80" y="88" class="t-sm" text-anchor="middle">压缩包或文件夹</text>
+          <text x="80" y="104" class="t-mono" text-anchor="middle">sources/</text>
+
+          <rect x="172" y="40" width="136" height="76" rx="6" class="box"/>
+          <text x="240" y="68" class="t-b" text-anchor="middle">静态工具</text>
+          <text x="240" y="88" class="t-sm" text-anchor="middle">cppcheck</text>
+          <text x="240" y="104" class="t-sm" text-anchor="middle">flawfinder · splint</text>
+
+          <rect x="332" y="40" width="136" height="76" rx="6" class="box"/>
+          <text x="400" y="68" class="t-b" text-anchor="middle">补构建上下文</text>
+          <text x="400" y="88" class="t-sm" text-anchor="middle">给 splint 补 -I</text>
+          <text x="400" y="104" class="t-sm" text-anchor="middle">和架构宏，再重跑</text>
+
+          <rect x="492" y="40" width="136" height="76" rx="6" class="box"/>
+          <text x="560" y="68" class="t-b" text-anchor="middle">分诊与聚类</text>
+          <text x="560" y="88" class="t-sm" text-anchor="middle">函数 × 类别 → 簇</text>
+          <text x="560" y="104" class="t-sm" text-anchor="middle">簇 → PV 编号</text>
+
+          <rect x="652" y="40" width="136" height="76" rx="6" class="box-gpu"/>
+          <text x="720" y="68" class="t-b" text-anchor="middle">复核 + 通读</text>
+          <text x="720" y="88" class="t-sm" text-anchor="middle">verify 每条告警</text>
+          <text x="720" y="104" class="t-sm" text-anchor="middle">lens 读每个函数</text>
+
+          <rect x="812" y="40" width="136" height="76" rx="6" class="box"/>
+          <text x="880" y="68" class="t-b" text-anchor="middle">接地校验</text>
+          <text x="880" y="88" class="t-sm" text-anchor="middle">引文须在源码里</text>
+          <text x="880" y="104" class="t-sm" text-anchor="middle">行号、函数须对上</text>
+
+          <line x1="148" y1="78" x2="170" y2="78" class="arr" marker-end="url(#ah2)"/>
+          <line x1="308" y1="78" x2="330" y2="78" class="arr" marker-end="url(#ah2)"/>
+          <line x1="468" y1="78" x2="490" y2="78" class="arr" marker-end="url(#ah2)"/>
+          <line x1="628" y1="78" x2="650" y2="78" class="arr-gpu" marker-end="url(#ah2g)"/>
+          <line x1="788" y1="78" x2="810" y2="78" class="arr" marker-end="url(#ah2)"/>
+
+          <!-- 接地失败分支 -->
+          <path d="M840,116 V150 H316" class="arr-drop" marker-end="url(#ah2d)"/>
+          <rect x="12" y="132" width="302" height="40" rx="6" class="box-ext"/>
+          <text x="28" y="157" class="t-sm">接地失败：保留记录，不能创建或修改 PV</text>
+
+          <!-- 通过 → 结论 -->
+          <line x1="900" y1="116" x2="900" y2="196" class="arr" marker-end="url(#ah2)"/>
+          <text x="908" y="168" class="t-sm">通过</text>
+          <rect x="332" y="198" width="616" height="34" rx="6" class="box-acc"/>
+          <text x="348" y="220" class="t-b">一页结论</text>
+          <text x="420" y="220" class="t-mono">sesip/conclusion.py · 规则计算，不调模型</text>
+
+          <rect x="332" y="246" width="196" height="40" rx="6" class="box"/>
+          <text x="430" y="271" class="t-risk" text-anchor="middle">有风险（条目）</text>
+          <rect x="542" y="246" width="196" height="40" rx="6" class="box"/>
+          <text x="640" y="271" class="t-ok" text-anchor="middle">未发现风险（文件“已查”）</text>
+          <rect x="752" y="246" width="196" height="40" rx="6" class="box"/>
+          <text x="850" y="271" class="t-b" text-anchor="middle">可以优化（条目）</text>
+        </svg>
+      </div>
+      <figcaption>每条清单项只落在“有风险”“已排除”“可以优化”之一；AI 单方面判不成立的最高级告警留在“有风险”，标“有争议”。文件要标“已查”，必须工具分析到、AI 读完它的每个函数、且没有未决项。“已查”不等于没有缺陷：去标签的 Juliet 样例上，模型曾漏掉一个 <code>realloc</code> 后不释放，是 splint 补上的。</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <div class="eyebrow">03 · 部署</div>
+    <h2>它跑在哪里</h2>
+    <figure>
+      <div class="scroll">
+        <svg viewBox="0 0 960 150" role="img" aria-label="部署链路：局域网浏览器经 bench 网关 8787 端口的 /code-analyzer/ 路径，转到本机 127.0.0.1:8765 的 code-analyzer web 服务；服务的模型请求发往同一网关的 /litellm/v1。">
+          <defs>
+            <marker id="ah3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head"/></marker>
+            <marker id="ah3g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head-gpu"/></marker>
+          </defs>
+          <rect x="12" y="40" width="180" height="70" rx="6" class="box-ext"/>
+          <text x="102" y="70" class="t-b" text-anchor="middle">局域网浏览器</text>
+          <text x="102" y="92" class="t-sm" text-anchor="middle">免登录</text>
+
+          <rect x="262" y="40" width="200" height="70" rx="6" class="box"/>
+          <text x="362" y="70" class="t-b" text-anchor="middle">bench 网关 Caddy</text>
+          <text x="362" y="92" class="t-mono" text-anchor="middle">:8787/code-analyzer/</text>
+
+          <rect x="532" y="40" width="190" height="70" rx="6" class="box-acc"/>
+          <text x="627" y="70" class="t-b" text-anchor="middle">code-analyzer web</text>
+          <text x="627" y="92" class="t-mono" text-anchor="middle">127.0.0.1:8765</text>
+
+          <rect x="792" y="40" width="156" height="70" rx="6" class="box-gpu"/>
+          <text x="870" y="70" class="t-b" text-anchor="middle">LiteLLM 网关</text>
+          <text x="870" y="92" class="t-mono" text-anchor="middle">:8787/litellm/v1</text>
+
+          <line x1="192" y1="75" x2="260" y2="75" class="arr" marker-end="url(#ah3)"/>
+          <text x="226" y="66" class="t-sm" text-anchor="middle">HTTP</text>
+          <line x1="462" y1="75" x2="530" y2="75" class="arr" marker-end="url(#ah3)"/>
+          <text x="496" y="66" class="t-sm" text-anchor="middle">去前缀</text>
+          <line x1="722" y1="75" x2="790" y2="75" class="arr-gpu" marker-end="url(#ah3g)"/>
+          <text x="756" y="66" class="t-gpu" text-anchor="middle" style="font-size:11.5px">SSE</text>
+
+          <text x="627" y="134" class="t-sm" text-anchor="middle">systemd 用户服务 code-analyzer-web</text>
+        </svg>
+      </div>
+      <figcaption>网页只绑定 127.0.0.1，外部经网关进来；源码只认上传进 <code>~/.code-analyzer/sources</code> 的。另有一份断网沙箱（<code>deploy/sandbox</code>）：容器没有网卡，桥接只放行 <code>/litellm/*</code>，入口在 <code>:8787/code-analyzer-sandbox/</code>。</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <div class="eyebrow">04 · 包</div>
+    <h2>各包做什么</h2>
+    <p>下表列出 v3（网页 + agent 内核）的各个包。</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>包</th><th>职责</th><th>关键文件</th><th style="text-align:right">行数</th></tr></thead>
+        <tbody>
+          <tr><td class="pkg">web/</td><td>HTTP + SSE 服务、上传解包、把 ledger 投影成页面块；三语界面</td><td class="mono">server.py · blocks.py · upload.py</td><td class="num">1,628</td></tr>
+          <tr><td class="pkg">kernel/</td><td>对话 agent：每条消息最多 3 次模型调用，固定 7 个工具，写入/构建/外发只能点卡</td><td class="mono">loop.py · tools.py · approvals.py · method.md</td><td class="num">1,530</td></tr>
+          <tr><td class="pkg">jobs/</td><td>后台任务：工具、补构建上下文、lens 审查、档案抽取、翻译；按需拉取派发</td><td class="mono">manager.py · engine.py · lens_job.py</td><td class="num">1,192</td></tr>
+          <tr><td class="pkg">evidence/</td><td>原生发现入库、分诊、聚类、接地校验；工作区与 SQLite 索引</td><td class="mono">store.py · triage.py · grounding.py</td><td class="num">1,490</td></tr>
+          <tr><td class="pkg">sesip/</td><td>评估档案（SFR、TOE）、分级、PV 清单、审查目标选择、一页结论、版本对比</td><td class="mono">profile.py · pv.py · relevance.py · conclusion.py</td><td class="num">2,316</td></tr>
+          <tr><td class="pkg">aireview/</td><td>15 个审查 lens（1 个复核 + 14 个发现型）与输出契约</td><td class="mono">lenses/*.md · contracts.py · prompt.py</td><td class="num">690</td></tr>
+          <tr><td class="pkg">model/</td><td>唯一模型出口：抢占调度、出站检查、流式客户端、请求录制、能力探针</td><td class="mono">broker.py · egress.py · client.py</td><td class="num">1,806</td></tr>
+          <tr><td class="pkg">export/</td><td>漏洞清单导出（xlsx / csv / md）</td><td class="mono">listing.py · xlsx.py</td><td class="num">327</td></tr>
+          <tr><td class="pkg">i18n/</td><td>服务端生成文字的英文、西语版本</td><td class="mono">en.py · es.py</td><td class="num">738</td></tr>
+          <tr><td class="pkg">tools/</td><td>三件分析器的适配：固定 argv、解析原生报告</td><td class="mono">cppcheck.py · flawfinder.py · splint.py</td><td class="num">1,819</td></tr>
+          <tr><td class="pkg">顶层模块</td><td>构建上下文推断（给 splint 补 -I 和宏）、compile DB、分级</td><td class="mono">build_context.py · compile_db.py · grading.py</td><td class="num">—</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <div class="eyebrow">05 · 不变量</div>
+    <h2>几条不会动的规矩</h2>
+    <div class="rules">
+      <div class="rule">
+        <h3>证据只加不删</h3>
+        <p>工具的每条原生发现原样保留。降噪只在视图层做，cppcheck 的参数不改，保证和历史证据可比。</p>
+        <div class="where">evidence/store.py · ledger.jsonl</div>
+      </div>
+      <div class="rule">
+        <h3>客户代码只走本地模型</h3>
+        <p>建评估时把模型主机钉进 evaluation.json，不是私网地址时要人在档案页二次确认；设置改了也不溯及，违规直接拦截。</p>
+        <div class="where">model/egress.py</div>
+      </div>
+      <div class="rule">
+        <h3>危险动作只能由人点</h3>
+        <p>批准规则由工具的效果派生：读、记录、跑静态工具自动执行；写交付物、执行构建、外发只出卡，打字“批准”不算数。</p>
+        <div class="where">kernel/approvals.py</div>
+      </div>
+      <div class="rule">
+        <h3>AI 不能凭空加条目</h3>
+        <p>AI 的输出必须通过接地校验（引文、行号、函数、枚举）才能创建或修改 PV；失败的保留，失败率公示。</p>
+        <div class="where">evidence/grounding.py</div>
+      </div>
+      <div class="rule">
+        <h3>无头评估不碰模型</h3>
+        <p>命令行的 evaluate 只跑工具、建索引、编清单，不调用模型；模型掉线不影响它的退出码。</p>
+        <div class="where">evidence/analyze.py</div>
+      </div>
+      <div class="rule">
+        <h3>结论不靠模型生成</h3>
+        <p>一页结论由确定性规则从索引算出；模型给的等级只能把条目往上抬，最高等级的工具告警不会因为模型一句话离开清单。</p>
+        <div class="where">sesip/conclusion.py</div>
+      </div>
+    </div>
+  </section>
+
+  <div class="note">
+    <h3>想深入看哪里</h3>
+    <p>完整设计和实测记录在 <code>docs/v3-design.md</code>（含 2026-11-30 “上传 → 自动审查 → 一页结论”一节）；网页接口在 <code>docs/v3-web-api.md</code>；断网沙箱在 <code>deploy/sandbox/README.md</code>。</p>
+  </div>
+
+  <footer>根据 main 分支 65410a6 的代码与文档整理，只涵盖 v3（网页 + agent 内核）；行数为各包 .py 文件合计。</footer>
+</main>
+</body>
+</html>
