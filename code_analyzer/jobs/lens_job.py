@@ -62,7 +62,7 @@ PROMOTE = ("CONFIRMED", "LIKELY")
 # Measured on the GPU host (probe, 2026-09-22): ~200 prompt tok/s cold, ~20 generated tok/s.
 PREFILL_TOK_S = 200.0
 ANSWER_SECONDS = 15.0
-# The estimate: the mean of this many recent answers (once there are MIN_MEASURED), raised for a kind of
+# The estimate: the mean of this many recent answers (once there are MIN_MEASURED), replaced for a kind of
 # look by that kind's own mean once there are KIND_SAMPLE of it.  Second looks are reserved for this share
 # of first looks until the evaluation has its own rate, at this multiple of the mean until it has its own
 # price (measured on a firmware sample: a verify ~3x a first look, ~7% of first looks earned a second).
@@ -121,9 +121,10 @@ def estimate(workspace: Workspace, plan: relevance.Plan, *, model: str = "") -> 
     """GPU seconds for the plan, and how that number was arrived at (always labelled).
 
     Time per look is how long the model reasons, which neither the lines shown nor the lens predicts well.
-    So the base price stays the mean of this evaluation's recent looks, and a kind of look raises it for
-    itself -- never lowers it -- once there are KIND_SAMPLE of that kind to go by: a verify has cost about
-    three times a first look.  And a first look that finds something earns a second look (a verify) the plan
+    So the base price is the mean of this evaluation's recent looks, and a kind of look is priced by its own
+    mean instead once there are KIND_SAMPLE of that kind to go by: a verify has cost about three times a first
+    look, and a plan of first looks priced at a mean full of verifies came out half again too long.  Below
+    KIND_SAMPLE a kind keeps the base: a handful of instant "nothing found" answers is not a price.  And a first look that finds something earns a second look (a verify) the plan
     cannot list yet: those are reserved at the rate this evaluation has seen (SECOND_LOOK_RATE until it has
     seen KIND_SAMPLE first looks), priced as second looks have cost here, or at SECOND_LOOK_FACTOR times the
     base before there are any.  A budget is a cap: too low cuts the review short, too high costs nothing.
@@ -151,12 +152,12 @@ def estimate(workspace: Workspace, plan: relevance.Plan, *, model: str = "") -> 
         base = _mean(recent)
         verify_kind = [float(r["gpu_seconds"]) for r in done if r.get("lens") == lens_mod.VERIFY][-KIND_SAMPLE:]
         look_kind = first_looks[-KIND_SAMPLE:]
-        verify_price = max(base, _mean(verify_kind)) if len(verify_kind) >= KIND_SAMPLE else base
-        look_price = max(base, _mean(look_kind)) if len(look_kind) >= KIND_SAMPLE else base
+        verify_price = _mean(verify_kind) if len(verify_kind) >= KIND_SAMPLE else base
+        look_price = _mean(look_kind) if len(look_kind) >= KIND_SAMPLE else base
         basis = f"估算：本评估最近 {len(recent)} 次审查平均 {base:.0f} 秒/次"
-        if verifies and verify_price > base:
+        if verifies and len(verify_kind) >= KIND_SAMPLE:
             basis += f"，核实按最近 {len(verify_kind)} 次核实平均 {verify_price:.0f} 秒/次"
-        if looks and look_price > base:
+        if looks and len(look_kind) >= KIND_SAMPLE:
             basis += f"，初看按最近 {len(look_kind)} 次初看平均 {look_price:.0f} 秒/次"
     second_price = max(verify_price, _mean(second_looks[-KIND_SAMPLE:]) if second_looks
                        else SECOND_LOOK_FACTOR * base)

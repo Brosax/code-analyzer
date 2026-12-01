@@ -39,18 +39,26 @@ def test_with_nothing_measured_the_estimate_reads_the_code_and_reserves_second_l
     assert "token/s" in basis and "另留 1 次 AI 发现的二次复核" in basis
 
 
-def test_a_kind_that_costs_more_raises_its_own_price_and_never_lowers_one(tmp_path: Path) -> None:
+def test_a_kind_with_enough_answers_is_priced_by_its_own_mean_either_way(tmp_path: Path) -> None:
     ws = _workspace(tmp_path)
     _done(ws, "T1", "verify", 70.0, 30)
-    _done(ws, "T2", "memory", 2.0, 30)       # instant "nothing found" first looks
+    _done(ws, "T2", "memory", 20.0, 30)
     _done(ws, "V", "verify", 80.0, 3)
-    base = (17 * 70.0 + 30 * 2.0 + 3 * 80.0) / 50     # the last 50 answers
     seconds, basis = lens_job.estimate(ws, _plan(2, 30))  # type: ignore[arg-type]
-    # first looks stay at the base (their own mean is lower); verifies at their own 30-sample mean
+    # the mean of the last 50 (about 46 s) would overprice the first looks and underprice the verifies
     verify_price = (27 * 70.0 + 3 * 80.0) / 30
     reserve = 3                                 # 3 second looks per 30 first looks seen here
-    assert seconds == math.ceil(2 * verify_price + 30 * base + reserve * 80.0)
-    assert "核实按最近 30 次核实平均 71 秒/次" in basis and "另留 3 次" in basis and "初看按" not in basis
+    assert seconds == math.ceil(2 * verify_price + 30 * 20.0 + reserve * 80.0)
+    assert "核实按最近 30 次核实平均 71 秒/次" in basis and "初看按最近 30 次初看平均 20 秒/次" in basis
+
+
+def test_a_kind_with_too_few_answers_keeps_the_base(tmp_path: Path) -> None:
+    ws = _workspace(tmp_path)
+    _done(ws, "T1", "verify", 30.0, 40)
+    _done(ws, "T2", "memory", 2.0, 10)       # a handful of instant "nothing found" answers is not a price
+    base = (40 * 30.0 + 10 * 2.0) / 50
+    seconds, basis = lens_job.estimate(ws, _plan(0, 10))  # type: ignore[arg-type]
+    assert seconds == math.ceil(10 * base + 1 * 3 * base) and "初看按" not in basis
 
 
 def test_before_any_second_look_they_are_priced_at_a_multiple_of_the_base(tmp_path: Path) -> None:
