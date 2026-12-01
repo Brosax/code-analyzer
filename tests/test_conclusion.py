@@ -363,3 +363,31 @@ def test_a_full_review_reads_a_function_even_where_a_tool_alarmed(workspace: Wor
     full = {(t.key, t.lens) for t in lens_job.make_plan(context, depth="full").targets if t.tier == "T2"}
     assert ("a.c::copy", "memory") not in normal
     assert {("a.c::copy", "memory"), ("a.c::copy", "error-path")} <= full
+
+
+def test_a_full_review_left_waiting_is_told_apart_from_the_reviews_the_page_can_start(tmp_path: Path) -> None:
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "a.c").write_text("int f(void) { return 0; }\nint g(void) { return 1; }\n", encoding="utf-8")
+    ws = Workspace.create_at(tmp_path / "eval", source)
+    active.select_builtin(ws, "generic-sesip")
+    ws.ledger.append("review_started", job="J1", depth="full")
+    ws.ledger.append("review_started", job="J2", depth="normal")
+    look = {"tier": "T2", "lens": "memory", "path": "a.c", "line_start": 1, "line_end": 1}
+    budget = "GPU budget used up"
+    ws.ledger.append("ai_review", job="J1", key="a.c::f", function="f", review_key="k1", status="done", **look)
+    for key in ("k2", "k3", "k4"):     # left by the full review
+        ws.ledger.append("ai_review", job="J1", key="a.c::g", function="g", review_key=key, status="unscheduled",
+                         reason=budget, **look)
+    # k4 waits again in the normal review: the later job is the one that left it waiting
+    ws.ledger.append("ai_review", job="J2", key="a.c::g", function="g", review_key="k4", status="unscheduled",
+                     reason=budget, **look)
+    # k3 got its answer later: it waits nowhere
+    ws.ledger.append("ai_review", job="J2", key="a.c::g", function="g", review_key="k3", status="done", **look)
+    manifest = {"tools": {"cppcheck": {"status": "completed", "units": [
+        {"status": "completed", "valid_report": True, "input_files": ["a.c"]}]}}}
+    result = conclusion.build(ws, _Rows([]), active.active_profile(ws), functions={"a.c": ["f", "g"]},  # type: ignore[arg-type]
+                              manifest=manifest, inventory=[{"path": "a.c", "is_header": False}])
+    notes = result["notes"]
+    assert "AI 完成 2 次审查，1 次没有排上（时间额度用完）。" in notes
+    assert any(n.startswith("全面审查（每个函数都读）还有 1 次没有做（时间额度用完）") for n in notes), notes

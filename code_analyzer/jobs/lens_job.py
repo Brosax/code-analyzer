@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -61,6 +62,15 @@ PROMOTE = ("CONFIRMED", "LIKELY")
 # Measured on the GPU host (probe, 2026-09-22): ~200 prompt tok/s cold, ~20 generated tok/s.
 PREFILL_TOK_S = 200.0
 ANSWER_SECONDS = 15.0
+# The estimate: the mean of this many recent answers (once there are MIN_MEASURED), raised for a kind of
+# look by that kind's own mean once there are KIND_SAMPLE of it.  Second looks are reserved for this share
+# of first looks until the evaluation has its own rate, at this multiple of the mean until it has its own
+# price (measured on a firmware sample: a verify ~3x a first look, ~7% of first looks earned a second).
+MEASURED_WINDOW = 50
+MIN_MEASURED = 5
+KIND_SAMPLE = 30
+SECOND_LOOK_RATE = 0.1
+SECOND_LOOK_FACTOR = 3.0
 
 
 @dataclass
@@ -103,16 +113,50 @@ def make_plan(context: Setup, *, focus: dict[str, Any] | None = None, targets: l
                           lens=lens)
 
 
+def _mean(values: list[float]) -> float:
+    return sum(values) / len(values) if values else 0.0
+
+
 def estimate(workspace: Workspace, plan: relevance.Plan) -> tuple[float, str]:
-    """GPU seconds for the plan, and how that number was arrived at (always labelled)."""
-    measured = [float(r["gpu_seconds"]) for r in workspace.ledger.of("ai_review")
-                if r.get("status") == "done" and r.get("gpu_seconds")][-50:]
-    if len(measured) >= 5:
-        mean = sum(measured) / len(measured)
-        return mean * len(plan.targets), f"估算：本评估最近 {len(measured)} 次审查平均 {mean:.0f} 秒/次"
-    seconds = sum(((t.line_end - t.line_start + 1) * 12 + 2500) / PREFILL_TOK_S + ANSWER_SECONDS
-                  for t in plan.targets)
-    return seconds, f"估算：按实测 {PREFILL_TOK_S:.0f} token/s 读入、每次回答约 {ANSWER_SECONDS:.0f} 秒"
+    """GPU seconds for the plan, and how that number was arrived at (always labelled).
+
+    Time per look is how long the model reasons, which neither the lines shown nor the lens predicts well.
+    So the base price stays the mean of this evaluation's recent looks, and a kind of look raises it for
+    itself -- never lowers it -- once there are KIND_SAMPLE of that kind to go by: a verify has cost about
+    three times a first look.  And a first look that finds something earns a second look (a verify) the plan
+    cannot list yet: those are reserved at the rate this evaluation has seen (SECOND_LOOK_RATE until it has
+    seen KIND_SAMPLE first looks), priced as second looks have cost here, or at SECOND_LOOK_FACTOR times the
+    base before there are any.  A budget is a cap: too low cuts the review short, too high costs nothing."""
+    done = [r for r in workspace.ledger.of("ai_review") if r.get("status") == "done" and r.get("gpu_seconds")]
+    looks = [t for t in plan.targets if t.lens != lens_mod.VERIFY]
+    verifies = len(plan.targets) - len(looks)
+    first_looks = [float(r["gpu_seconds"]) for r in done if r.get("tier") == "T2"]
+    second_looks = [float(r["gpu_seconds"]) for r in done if r.get("tier") == "V"]
+    rate = len(second_looks) / len(first_looks) if len(first_looks) >= KIND_SAMPLE else SECOND_LOOK_RATE
+    reserve = math.ceil(rate * len(looks) - 1e-9) if looks else 0
+    recent = [float(r["gpu_seconds"]) for r in done][-MEASURED_WINDOW:]
+    if len(recent) < MIN_MEASURED:
+        base = _mean([((t.line_end - t.line_start + 1) * 12 + 2500) / PREFILL_TOK_S + ANSWER_SECONDS
+                      for t in plan.targets]) or 2500 / PREFILL_TOK_S + ANSWER_SECONDS
+        look_price = verify_price = base
+        basis = f"估算：按实测 {PREFILL_TOK_S:.0f} token/s 读入、每次回答约 {ANSWER_SECONDS:.0f} 秒"
+    else:
+        base = _mean(recent)
+        verify_kind = [float(r["gpu_seconds"]) for r in done if r.get("lens") == lens_mod.VERIFY][-KIND_SAMPLE:]
+        look_kind = first_looks[-KIND_SAMPLE:]
+        verify_price = max(base, _mean(verify_kind)) if len(verify_kind) >= KIND_SAMPLE else base
+        look_price = max(base, _mean(look_kind)) if len(look_kind) >= KIND_SAMPLE else base
+        basis = f"估算：本评估最近 {len(recent)} 次审查平均 {base:.0f} 秒/次"
+        if verifies and verify_price > base:
+            basis += f"，核实按最近 {len(verify_kind)} 次核实平均 {verify_price:.0f} 秒/次"
+        if looks and look_price > base:
+            basis += f"，初看按最近 {len(look_kind)} 次初看平均 {look_price:.0f} 秒/次"
+    second_price = max(verify_price, _mean(second_looks[-KIND_SAMPLE:]) if second_looks
+                       else SECOND_LOOK_FACTOR * base)
+    seconds = verifies * verify_price + len(looks) * look_price + reserve * second_price
+    if reserve:
+        basis += f"；另留 {reserve} 次 AI 发现的二次复核（{second_price:.0f} 秒/次）"
+    return math.ceil(seconds), basis
 
 
 # -- the job ------------------------------------------------------------------------------------------

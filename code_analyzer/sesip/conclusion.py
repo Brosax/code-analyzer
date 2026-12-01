@@ -393,11 +393,13 @@ def _improve(store: Store, low: list[tuple[str, str]], lang: str = "zh") -> list
 
 # -- files --------------------------------------------------------------------------------------
 def _latest(reviews: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """The record that stands for each (unit, lens) look: a real answer beats an earlier 'unscheduled'."""
+    """The record that stands for each (unit, lens) look: a real answer beats an earlier 'unscheduled', and of
+    two 'unscheduled' the later one stands, so the job that last left it waiting is the one named."""
+    answered = ("done", "cached", "failed")
     latest: dict[str, dict[str, Any]] = {}
     for record in reviews:
         key = str(record.get("review_key") or record.get("seq"))
-        if record.get("status") in ("done", "cached", "failed") or key not in latest:
+        if record.get("status") in answered or key not in latest or latest[key].get("status") not in answered:
             latest[key] = record
     return latest
 
@@ -541,7 +543,12 @@ def _notes(workspace: Workspace, store: Store, manifest: dict[str, Any] | None, 
         latest = _latest(reviews).values()
         done = sum(1 for r in latest if r.get("status") in ("done", "cached"))
         failed = sum(1 for r in latest if r.get("status") == "failed")
-        waiting = Counter(str(r.get("reason") or "") for r in latest if r.get("status") == "unscheduled")
+        # A look left over from the upload's full review (every function read) is not one a review started
+        # from the page will ever plan, so it is counted apart: more GPU time on the page does not reach it.
+        depth = {str(r.get("job")): str(r.get("depth") or "") for r in workspace.ledger.of("review_started")}
+        unscheduled = [r for r in latest if r.get("status") == "unscheduled"]
+        waiting = Counter(str(r.get("reason") or "") for r in unscheduled if depth.get(str(r.get("job"))) != "full")
+        full_left = Counter(str(r.get("reason") or "") for r in unscheduled if depth.get(str(r.get("job"))) == "full")
         parts = [tr(lang, "AI 完成 {n} 次审查", n=done)]
         if failed:
             parts.append(tr(lang, "{n} 次回答不合格被丢弃", n=failed))
@@ -549,6 +556,10 @@ def _notes(workspace: Workspace, store: Store, manifest: dict[str, Any] | None, 
             reason, _ = waiting.most_common(1)[0]
             parts.append(tr(lang, "{n} 次没有排上（{why}）", n=sum(waiting.values()), why=_reason_text(reason, lang)))
         notes.append(tr(lang, "，").join(parts) + tr(lang, "。"))
+        if full_left:
+            reason, _ = full_left.most_common(1)[0]
+            notes.append(tr(lang, "全面审查（每个函数都读）还有 {n} 次没有做（{why}）；网页上发起的审查不包含这部分，"
+                                  "给它的 GPU 时间不会用在这里。", n=sum(full_left.values()), why=_reason_text(reason, lang)))
     return notes
 
 

@@ -204,6 +204,9 @@ EN: dict[str, Any] = {
     "{n} 次回答不合格被丢弃": {"one": "1 answer failed its checks and was discarded",
                          "other": "{n} answers failed their checks and were discarded"},
     "{n} 次没有排上（{why}）": {"one": "1 was not scheduled ({why})", "other": "{n} were not scheduled ({why})"},
+    "全面审查（每个函数都读）还有 {n} 次没有做（{why}）；网页上发起的审查不包含这部分，给它的 GPU 时间不会用在这里。": {
+        "one": "1 look of the full review (every function read) was not done ({why}); a review started from the page does not include it, so GPU time given there is not spent on it.",
+        "other": "{n} looks of the full review (every function read) were not done ({why}); a review started from the page does not include them, so GPU time given there is not spent on them."},
     "时间额度用完": "time budget used up",
     "函数太长，超出模型窗口": "function too long for the model's window",
     "原因未记录": "no reason recorded",
