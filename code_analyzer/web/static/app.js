@@ -146,6 +146,8 @@ const S = {
   extractJob: '',
   coverage: null,     // GET /coverage while 覆盖 is shown
   reviewForm: { sfr: '', module: '', partition: '', depth: 'quick', channel: 'local' },
+  models: null,       // GET /api/models: what the local host serves, for the review-model picker
+  reviewModel: '',    // the model reviews started from this page use; '' = the configured one
   reviewPlan: null,
   busy: false,        // a conversation turn is running
   live: null,         // {el, textEl, text, note}: the reply streaming in
@@ -227,6 +229,36 @@ function selectEl(options, value, onChange, attrs = {}) {
     options.map(([v, text]) => h('option', { value: v }, text)));
   el.value = value;
   return el;
+}
+
+/** The local models a review may use, asked once per page load. */
+async function loadModels() {
+  if (S.models) return S.models;
+  try { S.models = (await api('api/models')).models; } catch (e) { return null; }
+  return S.models;
+}
+
+/** A review-model picker: filled once the model list is in, with what the choice costs said under it. */
+function modelPicker(value, onChange) {
+  const hint = h('span', { class: 'faint small' });
+  const field = h('label', { class: 'field' }, t('审查模型'));
+  const draw = (m) => {
+    const chosen = value || m.default;
+    const options = m.available.map((name) => [name, name === m.default ? t('{model}（默认）', { model: name }) : name]);
+    const say = (name) => {
+      const notes = [];
+      if (!m.listed) notes.push(t('读不到模型列表（{reason}），现在只能用默认模型。', { reason: m.reason }));
+      if (name !== m.default) notes.push(t('别的模型看过的代码会重新审查：一个模型的结论不能代替另一个。'));
+      if (name !== m.chat) notes.push(t('和对话用的不是同一个模型：网关要来回换装，审查期间对话会明显变慢。'));
+      hint.textContent = notes.join(' ');
+    };
+    const sel = selectEl(options, chosen, (v) => { value = v === m.default ? '' : v; onChange(value); say(v); });
+    fill(field, t('审查模型'), sel, hint);
+    say(chosen);
+  };
+  if (S.models) draw(S.models);
+  else loadModels().then((m) => { if (m) draw(m); });
+  return field;
 }
 
 const button = (text, onClick, cls = 'btn', attrs = {}) =>
@@ -392,6 +424,7 @@ function newEvalForm() {
     h('input', { type: 'radio', name: 'confidentiality', value, checked: value === 'client' }), text);
   const profiles = S.app.builtin_profiles || [];
   const profile = selectEl(profiles.map((p) => [p, p]), profiles.includes('generic-sesip') ? 'generic-sesip' : profiles[0] || '', () => {});
+  let uploadModel = S.reviewModel;
   const carry = selectEl([['', t('默认（新的构建上下文）')], ...(S.app.evaluations || []).map((e) => [e.id, t('沿用 {name}（路径改到新源码树）', { name: e.name })])], '', () => {});
   const form = h('form', { class: 'stack', on: { submit: async (ev) => {
     ev.preventDefault();
@@ -414,6 +447,7 @@ function newEvalForm() {
     const confidentiality = form.querySelector('input[name="confidentiality"]:checked').value;
     const q = new URLSearchParams({ confidentiality, profile: profile.value });
     if (carry.value) q.set('buildctx_from', carry.value);
+    if (uploadModel) q.set('model', uploadModel);
     submit.disabled = true;
     try {
       const res = await sendUpload(withLang(`api/evaluations/upload?${q}`), body, name, (text) => { status.textContent = text; });
@@ -434,7 +468,8 @@ function newEvalForm() {
     h('div', { class: 'row center' }, radio('client', CONF.client), radio('public', CONF.public))),
   h('details', null, h('summary', { class: 'small muted' }, t('高级选项（一般不用改）')),
     h('label', { class: 'field' }, t('档案（内置，之后可在「档案」页更换或上传）'), profile),
-    h('label', { class: 'field' }, t('构建上下文（复评时沿用上一版本的，省去重新补丁）'), carry)),
+    h('label', { class: 'field' }, t('构建上下文（复评时沿用上一版本的，省去重新补丁）'), carry),
+    modelPicker(uploadModel, (v) => { uploadModel = v; S.reviewModel = v; })),
   h('p', { class: 'small muted' }, t('上传后会自动跑工具并让 AI 通读代码，完成后给出一页结论。')),
   h('div', null, submit), status);
   return form;
@@ -1056,7 +1091,7 @@ async function startTranslate() {
 }
 
 async function startQuick() {
-  const res = await act(() => post(ep('/quick'), {}));
+  const res = await act(() => post(ep('/quick'), { model: S.reviewModel }));
   if (res) { toast(t('自动审查已开始'), 'info'); loadEval(); }
 }
 
@@ -1316,7 +1351,7 @@ function aiOpinion(pv) {
   const ai = pv.ai;
   if (!ai) {
     const box = h('div', { class: 'row center' }, h('span', { class: 'muted' }, t('还没有经过接地校验的 AI 意见。')));
-    box.appendChild(button(t('让 AI 核实这一条'), () => planReview({ targets: [pv.pv_id], depth: 'quick' }, box), 'btn small'));
+    box.appendChild(button(t('让 AI 核实这一条'), () => planReview({ targets: [pv.pv_id], depth: 'quick', model: S.reviewModel }, box), 'btn small'));
     return box;
   }
   const line = Number(ai.decisive_line) || 0;
@@ -1356,6 +1391,7 @@ async function planReview(args, box) {
   }, 'btn small primary');
   fill(box,
     h('span', null, t('核实 {t1} 条、查看 {t2} 个单元；约 {time} GPU', { t1: plan.counts.T1, t2: plan.counts.T2, time: fmtElapsed(plan.estimate_seconds) })),
+    plan.model ? h('span', { class: 'small muted' }, t('模型 {model}', { model: plan.model })) : null,
     h('span', { class: 'faint small' }, estimateText(plan.basis)),
     runs > 1 ? h('span', { class: 'small' }, t('超过单次上限 {max} 分钟，要分约 {runs} 次跑完：再开一次同样的审查会接着做，做过的不重做。', { max, runs })) : null,
     h('label', { class: 'row center small' }, t('GPU 额度'), minutes, t('分钟')), start);
@@ -1376,6 +1412,8 @@ function estimateText(basis) {
   if (m) head += t('，初看按最近 {n} 次初看平均 {s} 秒/次', { n: m[1], s: m[2] });
   m = /另留 (\d+) 次 AI 发现的二次复核（(\d+) 秒/.exec(text);
   if (m) head += t('；另留 {n} 次 AI 发现的二次复核（{s} 秒/次）', { n: m[1], s: m[2] });
+  m = /；(\S+) 在本评估还没有足够的实测/.exec(text);
+  if (m) head += t('；{model} 在本评估还没有足够的实测，按其他模型的耗时估', { model: m[1] });
   return head;
 }
 
@@ -1707,12 +1745,13 @@ function reviewForm() {
   const form = h('form', { class: 'toolbar filters', on: { submit: (ev) => {
     ev.preventDefault();
     const focus = Object.fromEntries(['sfr', 'module', 'partition'].filter((k) => f[k]).map((k) => [k, f[k]]));
-    planReview({ focus, depth: f.depth, channel: pub && pub.allowed && f.channel === 'public' ? 'public' : 'local' }, box);
+    planReview({ focus, depth: f.depth, model: S.reviewModel, channel: pub && pub.allowed && f.channel === 'public' ? 'public' : 'local' }, box);
   } } },
   pick('sfr', 'SFR', (p.sfr || []).map((s) => [s.id, `${s.id} ${s.title || ''}`])),
   pick('module', t('TOE 模块'), (p.toe_modules || []).map((m) => [m.id, m.id])),
   pick('partition', t('分区'), [['main', PARTS.main], ['unmapped', PARTS.unmapped]]),
   h('label', { class: 'field' }, t('深度'), selectEl(Object.entries(DEPTH), f.depth, (v) => { f.depth = v; })),
+  modelPicker(S.reviewModel, (v) => { S.reviewModel = v; }),
   pub && pub.allowed ? h('label', { class: 'field' }, t('模型'), selectEl([['local', t('本地 GPU（{model}）', { model: S.ev.agent.model || '' })],
     ['public', t('公开模型 {model}（外发到 {host}，按量计费）', { model: pub.model, host: pub.host })]], f.channel || 'local', (v) => { f.channel = v; })) : null,
   h('button', { class: 'btn', type: 'submit', disabled: !(S.ev.agent && S.ev.agent.available) }, t('生成计划')));

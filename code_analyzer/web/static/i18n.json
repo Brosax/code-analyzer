@@ -488,7 +488,14 @@
   "超过单次上限 {max} 分钟，要分约 {runs} 次跑完：再开一次同样的审查会接着做，做过的不重做。": "more than the {max}-minute limit for one run, so about {runs} runs: starting the same review again carries on, and nothing already done is redone.",
   "，核实按最近 {n} 次核实平均 {s} 秒/次": "; verifies at the last {n} verifies' average of {s} s each",
   "，初看按最近 {n} 次初看平均 {s} 秒/次": "; first looks at the last {n} first looks' average of {s} s each",
-  "；另留 {n} 次 AI 发现的二次复核（{s} 秒/次）": "; plus {n} second looks at AI findings reserved ({s} s each)"
+  "；另留 {n} 次 AI 发现的二次复核（{s} 秒/次）": "; plus {n} second looks at AI findings reserved ({s} s each)",
+  "审查模型": "Review model",
+  "{model}（默认）": "{model} (default)",
+  "读不到模型列表（{reason}），现在只能用默认模型。": "The model list could not be read ({reason}); only the default model can be used now.",
+  "别的模型看过的代码会重新审查：一个模型的结论不能代替另一个。": "Code another model already looked at is reviewed again: one model's answer does not stand in for another's.",
+  "和对话用的不是同一个模型：网关要来回换装，审查期间对话会明显变慢。": "Not the model the chat uses: the gateway has to swap models, so the chat is much slower while the review runs.",
+  "模型 {model}": "model {model}",
+  "；{model} 在本评估还没有足够的实测，按其他模型的耗时估": "; {model} has too few measured looks in this evaluation yet, so the other models' times are used"
  },
  "es": {
   " + 低于阈值 ": " + bajo el umbral ",
@@ -978,6 +985,13 @@
   "超过单次上限 {max} 分钟，要分约 {runs} 次跑完：再开一次同样的审查会接着做，做过的不重做。": "supera el límite de {max} minutos por ejecución, así que hacen falta unas {runs} ejecuciones: lanzar de nuevo la misma revisión continúa y no repite lo ya hecho.",
   "，核实按最近 {n} 次核实平均 {s} 秒/次": "; verificaciones a la media de las últimas {n} verificaciones, {s} s cada una",
   "，初看按最近 {n} 次初看平均 {s} 秒/次": "; primeras revisiones a la media de las últimas {n}, {s} s cada una",
-  "；另留 {n} 次 AI 发现的二次复核（{s} 秒/次）": "; y {n} segundas revisiones de hallazgos de la IA reservadas ({s} s cada una)"
+  "；另留 {n} 次 AI 发现的二次复核（{s} 秒/次）": "; y {n} segundas revisiones de hallazgos de la IA reservadas ({s} s cada una)",
+  "审查模型": "Modelo de revisión",
+  "{model}（默认）": "{model} (predeterminado)",
+  "读不到模型列表（{reason}），现在只能用默认模型。": "No se pudo leer la lista de modelos ({reason}); por ahora solo puede usarse el modelo predeterminado.",
+  "别的模型看过的代码会重新审查：一个模型的结论不能代替另一个。": "El código que ya revisó otro modelo se vuelve a revisar: la respuesta de un modelo no sustituye a la de otro.",
+  "和对话用的不是同一个模型：网关要来回换装，审查期间对话会明显变慢。": "No es el modelo del chat: la pasarela tiene que alternar modelos, así que el chat irá mucho más lento durante la revisión.",
+  "模型 {model}": "modelo {model}",
+  "；{model} 在本评估还没有足够的实测，按其他模型的耗时估": "; {model} aún tiene pocas revisiones medidas en esta evaluación, así que se usan los tiempos de los otros modelos"
  }
 }

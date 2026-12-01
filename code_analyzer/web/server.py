@@ -56,7 +56,7 @@ from ..kernel.session import Conversation
 from ..kernel.tools import review_plan
 from ..model.broker import Broker
 from ..model.client import ModelError, disabled_by_env
-from ..model.evaluation import client_for, local_endpoint, pin_local, public_allowed
+from ..model.evaluation import client_for, local_endpoint, local_models, pin_local, public_allowed
 from ..model.probe import latest_probe
 from ..persist import json_bytes
 from ..sesip import active, conclusion
@@ -70,6 +70,7 @@ from .blocks import blocks
 
 BIND_HOST = "127.0.0.1"
 MAX_REVIEW_MINUTES = 240.0
+MODELS_TTL = 60.0                # seconds the model host's list is trusted before asking again
 QUICK_REVIEW_MINUTES = 60.0      # the GPU time an upload's automatic review may use
 MAX_JSON = 1024 * 1024
 MAX_DOCUMENT = 64 * 1024 * 1024
@@ -98,6 +99,7 @@ class App:
         self._conversations: dict[str, Conversation] = {}
         self._deltas: dict[str, list[dict[str, Any]]] = {}
         self._conclusions: dict[tuple[str, str], tuple[tuple[int, int], dict[str, Any]]] = {}
+        self._models: tuple[float, dict[str, Any]] | None = None
         self.codec = _probed_codec(self.settings)
         self._lock = threading.Lock()
         self.sources = upload.sources_root(home())
@@ -166,6 +168,10 @@ class App:
     def create_from_upload(self, stream: Any, length: int, filename: str, options: dict[str, Any]) -> dict[str, Any]:
         """Receive an archive, unpack it into the store, and create the evaluation over it."""
         self._options(options)
+        try:
+            model = self.check_model(options.get("model")) if options.get("review") != "off" else ""
+        except UserError as error:
+            raise HttpError(400, str(error)) from None
         archive, digest = upload.receive(stream, length, self.sources)
         try:
             unpacked = upload.unpack(archive, filename, self.sources, sha256=digest)
@@ -178,7 +184,7 @@ class App:
             raise
         workspace = self.workspace(created["id"])
         workspace.ledger.append("source_uploaded", **unpacked.record(filename))
-        job = self.quick(workspace, norm_lang(options.get("lang"))) if options.get("review") != "off" else None
+        job = self.quick(workspace, norm_lang(options.get("lang")), model) if options.get("review") != "off" else None
         return {**created, "files": unpacked.files, "bytes": unpacked.bytes, "skipped": unpacked.skipped,
                 "job": job.summary() if job else None}
 
@@ -203,6 +209,33 @@ class App:
         return {"id": workspace.root.name}
 
     # -- the conversation -------------------------------------------------------------------
+    def models(self) -> dict[str, Any]:
+        """The models a review may use: what the local host lists (asked at most once a minute)."""
+        if disabled_by_env():
+            return {"available": [self.settings.review_model], "default": self.settings.review_model,
+                    "chat": self.settings.local_model, "listed": False, "reason": "CODE_ANALYZER_NO_MODEL=1"}
+        with self._lock:
+            cached = self._models
+        if cached is not None and time.monotonic() - cached[0] < MODELS_TTL:
+            return cached[1]
+        found = local_models(self.settings)
+        with self._lock:
+            self._models = (time.monotonic(), found)
+        return found
+
+    def check_model(self, model: Any) -> str:
+        """The review model to use: the configured one when none is named, else a model the host lists."""
+        name = str(model or "").strip()
+        if not name or name == self.settings.review_model:
+            return self.settings.review_model
+        found = self.models()
+        if not found["listed"]:
+            raise UserError(f"cannot use {name}: the model list could not be read ({found['reason']}); "
+                            f"only the configured {self.settings.review_model} can be used now")
+        if name not in found["available"]:
+            raise UserError(f"the model host does not serve {name}; it serves {', '.join(found['available'])}")
+        return name
+
     def agent_available(self, lang: str = "zh") -> tuple[bool, str]:
         if disabled_by_env():
             return False, tr(lang, "CODE_ANALYZER_NO_MODEL=1：模型通道已关闭，按钮仍可用")
@@ -250,7 +283,9 @@ class App:
         budget = max(60.0, min(float(arguments.get("budget_minutes") or 10), MAX_REVIEW_MINUTES) * 60)
 
         channel = "public" if arguments.get("channel") == "public" else "local"
-        client = client_for(workspace, self.settings, review=True, channel=channel)  # refuses before the job
+        model = self.check_model(arguments.get("model")) if channel == "local" else ""
+        client = client_for(workspace, self.settings, review=True, channel=channel,
+                            model=model)  # refuses before the job
 
         def work(job: Job) -> int:
             lens_job.run(workspace, client=client, broker=self.broker, token=job.token, job_id=job.id,
@@ -260,12 +295,13 @@ class App:
             return 0
         return self.jobs.start(workspace.root.name, "review", work)
 
-    def quick(self, workspace: Workspace, lang: str = "zh") -> Job:
+    def quick(self, workspace: Workspace, lang: str = "zh", model: str = "") -> Job:
         """The upload's own review: the tools, then the AI reading every function, as one job.
 
         Uploading is the grant for the AI time (recorded as such).  When the model cannot be used the
         job still finishes with the tools' result, and the ledger says why the AI did not run.  ``lang``: the
-        uploader's page language -- what the AI wrote for the page is translated into it at the end."""
+        uploader's page language -- what the AI wrote for the page is translated into it at the end.  ``model``:
+        the review model the uploader chose (checked by the caller); the translation uses it too."""
         def work(job: Job) -> int:
             def log(line: str) -> None:
                 self.jobs.log(job, line)
@@ -288,9 +324,10 @@ class App:
                 available, reason = False, "the model host could not be pinned when the code was uploaded"
             if available:
                 try:
-                    client = client_for(workspace, self.settings, review=True)
+                    client = client_for(workspace, self.settings, review=True, model=model)
                     workspace.ledger.append("review_granted", budget_seconds=QUICK_REVIEW_MINUTES * 60,
-                                            by="upload (quick review)", job=job.id, arguments={"depth": "full"})
+                                            by="upload (quick review)", job=job.id,
+                                            arguments={"depth": "full", **({"model": model} if model else {})})
                     lens_job.run(workspace, client=client, broker=self.broker, token=job.token, job_id=job.id,
                                  budget_seconds=QUICK_REVIEW_MINUTES * 60, depth="full", progress=log)
                     if lang != "zh" and not job.token.is_cancelled():
@@ -430,6 +467,7 @@ class App:
 def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
     routes_get: list[tuple[re.Pattern[str], str]] = [
         (re.compile(r"/api/state"), "state"),
+        (re.compile(r"/api/models"), "models"),
         (re.compile(rf"/api/e/({_ID})"), "evaluation"),
         (re.compile(rf"/api/e/({_ID})/pvs"), "pvs"),
         (re.compile(rf"/api/e/({_ID})/pvs/(PV-\d+)"), "pv"),
@@ -557,6 +595,9 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
         def _static(self, name: str, content_type: str) -> None:
             data = resources.files("code_analyzer.web").joinpath("static", name).read_bytes()
             self._send(200, data, content_type)
+
+        def get_models(self, *, query: dict[str, str]) -> None:
+            self._json(200, {"models": app.models()})
 
         def get_state(self, *, query: dict[str, str]) -> None:
             self._json(200, {"evaluations": app.evaluations(), "builtin_profiles": list(BUILTINS), "agent": False,
@@ -801,9 +842,9 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
 
         def post_quick(self, evaluation: str) -> None:
             """Run the tools and the full AI review again (e.g. after the model host came back)."""
-            self._json_body()
+            body = self._json_body()
             try:
-                job = app.quick(app.workspace(evaluation), self._lang())
+                job = app.quick(app.workspace(evaluation), self._lang(), app.check_model(body.get("model")))
             except UserError as error:
                 raise HttpError(409, str(error)) from None
             self._json(202, {"job": job.summary()})
@@ -919,13 +960,16 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                     "targets": [str(t) for t in body.get("targets") or [] if isinstance(t, str)][:200],
                     "depth": body.get("depth") if body.get("depth") in ("quick", "full") else "normal",
                     "lens": str(body.get("lens") or ""), "budget_minutes": body.get("budget_minutes"),
-                    "channel": "public" if body.get("channel") == "public" else "local"}
+                    "channel": "public" if body.get("channel") == "public" else "local",
+                    "model": str(body.get("model") or "")[:200]}
 
         def post_review_plan(self, evaluation: str) -> None:
             arguments = self._review_arguments()
             workspace = app.workspace(evaluation)
             try:
-                self._json(200, {"plan": review_plan(workspace, arguments)})
+                if arguments["channel"] == "local":
+                    arguments["model"] = app.check_model(arguments["model"])
+                self._json(200, {"plan": {**review_plan(workspace, arguments), "model": arguments["model"]}})
             except UserError as error:
                 raise HttpError(409, str(error)) from None
 
@@ -940,6 +984,8 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 raise HttpError(400, "budget_minutes must be at least 1")
             arguments["budget_minutes"] = minutes
             try:
+                if arguments["channel"] == "local":
+                    arguments["model"] = app.check_model(arguments["model"])
                 job = app.review(workspace, arguments)
             except (UserError, ModelError) as error:
                 raise HttpError(409, getattr(error, "message", None) or str(error)) from None

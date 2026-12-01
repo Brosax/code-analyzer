@@ -59,3 +59,21 @@ def test_before_any_second_look_they_are_priced_at_a_multiple_of_the_base(tmp_pa
     seconds, basis = lens_job.estimate(ws, _plan(0, 20))  # type: ignore[arg-type]
     assert seconds == 20 * 20 + 2 * lens_job.SECOND_LOOK_FACTOR * 20
     assert "另留 2 次 AI 发现的二次复核（60 秒/次）" in basis
+
+
+def test_a_model_is_priced_by_its_own_answers_once_it_has_enough(tmp_path: Path) -> None:
+    ws = _workspace(tmp_path)
+    for n in range(10):
+        ws.ledger.append("ai_review", tier="T2", lens="memory", review_key=f"a{n}", status="done", gpu_seconds=10.0,
+                         model="model-a")
+    for n in range(5):
+        ws.ledger.append("ai_review", tier="T2", lens="memory", review_key=f"b{n}", status="done", gpu_seconds=40.0,
+                         model="model-b")
+    ws.ledger.append("ai_review", tier="T2", lens="memory", review_key="c0", status="done", gpu_seconds=99.0,
+                     model="model-c")
+    plan = _plan(0, 10)
+    own, basis = lens_job.estimate(ws, plan, model="model-b")  # type: ignore[arg-type]
+    assert own == 10 * 40 + 1 * 3 * 40 and "按其他模型" not in basis
+    borrowed, basis = lens_job.estimate(ws, plan, model="model-c")  # type: ignore[arg-type]
+    mean = (10 * 10.0 + 5 * 40.0 + 99.0) / 16
+    assert borrowed == math.ceil(10 * mean + 3 * mean) and "model-c 在本评估还没有足够的实测，按其他模型的耗时估" in basis

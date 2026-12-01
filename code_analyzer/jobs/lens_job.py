@@ -117,7 +117,7 @@ def _mean(values: list[float]) -> float:
     return sum(values) / len(values) if values else 0.0
 
 
-def estimate(workspace: Workspace, plan: relevance.Plan) -> tuple[float, str]:
+def estimate(workspace: Workspace, plan: relevance.Plan, *, model: str = "") -> tuple[float, str]:
     """GPU seconds for the plan, and how that number was arrived at (always labelled).
 
     Time per look is how long the model reasons, which neither the lines shown nor the lens predicts well.
@@ -126,8 +126,15 @@ def estimate(workspace: Workspace, plan: relevance.Plan) -> tuple[float, str]:
     three times a first look.  And a first look that finds something earns a second look (a verify) the plan
     cannot list yet: those are reserved at the rate this evaluation has seen (SECOND_LOOK_RATE until it has
     seen KIND_SAMPLE first looks), priced as second looks have cost here, or at SECOND_LOOK_FACTOR times the
-    base before there are any.  A budget is a cap: too low cuts the review short, too high costs nothing."""
+    base before there are any.  A budget is a cap: too low cuts the review short, too high costs nothing.
+
+    ``model``: the model the review will use.  Its own answers price it once there are MIN_MEASURED of them;
+    before that the other models' do, and the basis says so -- models differ in how long they reason."""
     done = [r for r in workspace.ledger.of("ai_review") if r.get("status") == "done" and r.get("gpu_seconds")]
+    own = [r for r in done if r.get("model") == model] if model else done
+    borrowed = bool(model) and len(own) < MIN_MEASURED and len(done) >= MIN_MEASURED
+    if not borrowed:
+        done = own
     looks = [t for t in plan.targets if t.lens != lens_mod.VERIFY]
     verifies = len(plan.targets) - len(looks)
     first_looks = [float(r["gpu_seconds"]) for r in done if r.get("tier") == "T2"]
@@ -156,6 +163,8 @@ def estimate(workspace: Workspace, plan: relevance.Plan) -> tuple[float, str]:
     seconds = verifies * verify_price + len(looks) * look_price + reserve * second_price
     if reserve:
         basis += f"；另留 {reserve} 次 AI 发现的二次复核（{second_price:.0f} 秒/次）"
+    if borrowed:
+        basis += f"；{model} 在本评估还没有足够的实测，按其他模型的耗时估"
     return math.ceil(seconds), basis
 
 

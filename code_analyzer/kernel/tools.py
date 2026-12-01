@@ -290,9 +290,12 @@ def review_plan(workspace: Workspace, arguments: dict[str, Any]) -> dict[str, An
     from ..sesip.coverage import granted_seconds  # noqa: PLC0415
 
     context = lens_job.setup(workspace)
+    # With a model named, what that model has already answered is skipped -- exactly what its run will skip.
+    model = str(arguments.get("model") or "")
     plan = lens_job.make_plan(context, focus=arguments.get("focus") or {}, targets=arguments.get("targets") or [],
-                              depth=str(arguments.get("depth") or "normal"), lens=str(arguments.get("lens") or ""))
-    seconds, basis = lens_job.estimate(workspace, plan)
+                              depth=str(arguments.get("depth") or "normal"), lens=str(arguments.get("lens") or ""),
+                              model=model)
+    seconds, basis = lens_job.estimate(workspace, plan, model=model)
     needed = math.ceil(seconds * 1.2 / 60) if plan.targets else 0
     minutes = max(1, min(REVIEW_MAX_MINUTES, needed)) if plan.targets else 0
     # A plan longer than one run may take (a full review) is done in several: each run skips what is done.

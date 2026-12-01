@@ -556,6 +556,10 @@ def _notes(workspace: Workspace, store: Store, manifest: dict[str, Any] | None, 
             reason, _ = waiting.most_common(1)[0]
             parts.append(tr(lang, "{n} 次没有排上（{why}）", n=sum(waiting.values()), why=_reason_text(reason, lang)))
         notes.append(tr(lang, "，").join(parts) + tr(lang, "。"))
+        models = Counter(str(r.get("model")) for r in latest if r.get("status") in ("done", "cached") and r.get("model"))
+        if models:
+            notes.append(tr(lang, "AI 审查用的模型：{list}。", list=join(lang, [
+                tr(lang, "{model} {n} 次", model=name, n=n) for name, n in models.most_common()])))
         if full_left:
             reason, _ = full_left.most_common(1)[0]
             notes.append(tr(lang, "全面审查（每个函数都读）还有 {n} 次没有做（{why}）；普通审查不包含这部分，"

@@ -162,7 +162,8 @@ def block(record: dict[str, Any], lang: str = "zh") -> dict[str, Any] | None:
         return {**base, "kind": "job", "title": t("AI 审查 {job} 开始", job=record.get("job")),
                 "detail": t("核实 {t1} 条清单条目、查看 {t2} 个无告警单元；GPU 额度 {minutes} 分钟",
                             t1=counts.get("T1", 0), t2=counts.get("T2", 0),
-                            minutes=round(float(record.get("budget_seconds") or 0) / 60)),
+                            minutes=round(float(record.get("budget_seconds") or 0) / 60))
+                + (t("；模型 {model}", model=record["model"]) if record.get("model") else ""),
                 "refs": {"job": record.get("job")}}
     if kind == "review_finished":
         reasons = t("；").join(f"{k} {v}" for k, v in (record.get("unscheduled_reasons") or {}).items())

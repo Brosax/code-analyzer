@@ -308,7 +308,7 @@ def test_the_page_plans_a_full_review_and_says_when_it_takes_more_than_one_run(
     assert full["targets"] > normal["targets"] and full["max_minutes"] == 240
     assert full["needed_minutes"] == full["budget_minutes"] <= full["max_minutes"]
     # ten hours of looks: one run gets the most it may take, and the plan says what the whole needs
-    monkeypatch.setattr(lens_job, "estimate", lambda _ws, _plan: (36000.0, "估算：测试"))
+    monkeypatch.setattr(lens_job, "estimate", lambda _ws, _plan, **_kw: (36000.0, "估算：测试"))
     long = client.post(f"/api/e/{evaluation}/review/plan", {"depth": "full"})["plan"]
     assert long["budget_minutes"] == 240 and long["needed_minutes"] == 720
 
@@ -378,3 +378,45 @@ def test_job_numbers_continue_across_a_restart(server: App, tmp_path: Path) -> N
     restarted = App(Settings(data_root=server.data_root))            # a new server process, same evaluation
     job = restarted.jobs.start(evaluation, "noop", lambda _job: 0)
     assert job.id == "J2" and workspace.ledger.of("job_started")[-1]["job"] == "J2"
+
+
+def test_a_review_may_use_another_model_the_host_lists_and_no_other(
+        server: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = Client(server).login()
+    default = server.settings.review_model
+    # with the model channel off nothing is asked of the host: the configured model is the only choice
+    assert client.get("/api/models")["models"] == {"available": [default], "default": default,
+                                                    "chat": server.settings.local_model, "listed": False,
+                                                    "reason": "CODE_ANALYZER_NO_MODEL=1"}
+    evaluation, workspace = _evaluation(server, client, tmp_path)
+    client.post(f"/api/e/{evaluation}/run_tools", {}, expect=202)
+    _wait(client, evaluation)
+    status, _, payload = client.request("POST", f"/api/e/{evaluation}/review/plan",
+                                        {"depth": "quick", "model": "model-b"})
+    assert status == 409 and "only the configured" in json.loads(payload)["error"]
+
+    listed = {"available": [default, "model-b"], "default": default, "chat": default, "listed": True, "reason": ""}
+    monkeypatch.setattr(server, "models", lambda: listed)
+    # the default model already answered the one entry: its plan is empty, model-b's is not
+    from code_analyzer.jobs import lens_job  # noqa: PLC0415
+    key = lens_job.make_plan(lens_job.setup(workspace), depth="quick").targets[0].review_key
+    workspace.ledger.append("ai_review", tier="T1", key="PV-0001", lens="verify", review_key=key, status="done",
+                            model=default, gpu_seconds=10.0)
+    assert client.post(f"/api/e/{evaluation}/review/plan", {"depth": "quick"})["plan"]["targets"] == 0
+    plan = client.post(f"/api/e/{evaluation}/review/plan", {"depth": "quick", "model": "model-b"})["plan"]
+    assert plan["model"] == "model-b" and plan["targets"] == 1
+    status, _, payload = client.request("POST", f"/api/e/{evaluation}/review/plan",
+                                        {"depth": "quick", "model": "model-c"})
+    assert status == 409 and "does not serve model-c" in json.loads(payload)["error"]
+    status, _, payload = client.request("POST", f"/api/e/{evaluation}/quick", {"model": "model-c"})
+    assert status == 409 and "does not serve model-c" in json.loads(payload)["error"]
+
+
+def test_a_review_client_talks_to_the_chosen_model_on_the_pinned_host(server: App, tmp_path: Path) -> None:
+    from code_analyzer.model.evaluation import client_for  # noqa: PLC0415
+    client = Client(server).login()
+    _evaluation_id, workspace = _evaluation(server, client, tmp_path)
+    chosen = client_for(workspace, server.settings, review=True, model="model-b")
+    default = client_for(workspace, server.settings, review=True)
+    assert chosen.endpoint.model == "model-b" and default.endpoint.model == server.settings.review_model
+    assert chosen.endpoint.base_url == default.endpoint.base_url

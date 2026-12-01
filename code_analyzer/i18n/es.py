@@ -213,6 +213,8 @@ ES: dict[str, Any] = {
     "全面审查（每个函数都读）还有 {n} 次没有做（{why}）；普通审查不包含这部分，要在“开始 AI 审查”里选“全面审查”深度接着做。": {
         "one": "1 revisión de la revisión completa (se lee cada función) no se hizo ({why}); una revisión normal no la incluye; elija la profundidad «revisión completa» en «Iniciar una revisión de IA» para continuar.",
         "other": "{n} revisiones de la revisión completa (se lee cada función) no se hicieron ({why}); una revisión normal no las incluye; elija la profundidad «revisión completa» en «Iniciar una revisión de IA» para continuar."},
+    "AI 审查用的模型：{list}。": "Modelos usados en la revisión de IA: {list}.",
+    "{model} {n} 次": {"one": "{model} 1 revisión", "other": "{model} {n} revisiones"},
     "时间额度用完": "se agotó el tiempo asignado",
     "函数太长，超出模型窗口": "función demasiado larga para la ventana del modelo",
     "原因未记录": "motivo no registrado",
@@ -332,6 +334,7 @@ ES: dict[str, Any] = {
     "{by}：只用于公开代码的 AI 审查；对话始终走本地 GPU":
         "{by}: solo para la revisión con IA de código público; la conversación usa siempre la GPU local",
     "AI 审查 {job} 开始": "Revisión de IA {job} iniciada",
+    "；模型 {model}": "; modelo {model}",
     "核实 {t1} 条清单条目、查看 {t2} 个无告警单元；GPU 额度 {minutes} 分钟":
         "verificar {t1} entradas de la lista, revisar {t2} unidades sin avisos; tiempo de GPU {minutes} min",
     "AI 审查 {job} 结束": "Revisión de IA {job} terminada",

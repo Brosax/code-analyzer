@@ -375,7 +375,8 @@ def test_a_full_review_left_waiting_is_told_apart_from_the_reviews_the_page_can_
     ws.ledger.append("review_started", job="J2", depth="normal")
     look = {"tier": "T2", "lens": "memory", "path": "a.c", "line_start": 1, "line_end": 1}
     budget = "GPU budget used up"
-    ws.ledger.append("ai_review", job="J1", key="a.c::f", function="f", review_key="k1", status="done", **look)
+    ws.ledger.append("ai_review", job="J1", key="a.c::f", function="f", review_key="k1", status="done",
+                     model="model-a", **look)
     for key in ("k2", "k3", "k4"):     # left by the full review
         ws.ledger.append("ai_review", job="J1", key="a.c::g", function="g", review_key=key, status="unscheduled",
                          reason=budget, **look)
@@ -383,11 +384,13 @@ def test_a_full_review_left_waiting_is_told_apart_from_the_reviews_the_page_can_
     ws.ledger.append("ai_review", job="J2", key="a.c::g", function="g", review_key="k4", status="unscheduled",
                      reason=budget, **look)
     # k3 got its answer later: it waits nowhere
-    ws.ledger.append("ai_review", job="J2", key="a.c::g", function="g", review_key="k3", status="done", **look)
+    ws.ledger.append("ai_review", job="J2", key="a.c::g", function="g", review_key="k3", status="done",
+                     model="model-b", **look)
     manifest = {"tools": {"cppcheck": {"status": "completed", "units": [
         {"status": "completed", "valid_report": True, "input_files": ["a.c"]}]}}}
     result = conclusion.build(ws, _Rows([]), active.active_profile(ws), functions={"a.c": ["f", "g"]},  # type: ignore[arg-type]
                               manifest=manifest, inventory=[{"path": "a.c", "is_header": False}])
     notes = result["notes"]
     assert "AI 完成 2 次审查，1 次没有排上（时间额度用完）。" in notes
+    assert "AI 审查用的模型：model-a 1 次、model-b 1 次。" in notes
     assert any(n.startswith("全面审查（每个函数都读）还有 1 次没有做（时间额度用完）") for n in notes), notes
