@@ -224,6 +224,7 @@ ES: dict[str, Any] = {
     "- 各模型结论：{views}": "- Veredicto de cada modelo: {views}",
     "{n} 条清单条目各模型结论相反（有的确认成立、有的认为不成立），已留在“有风险”里待人确认。": {"one": "1 entrada de la lista tiene modelos que discrepan (uno la confirma, otro la descarta); queda en «Riesgos» para que la decida una persona.", "other": "{n} entradas de la lista tienen modelos que discrepan (uno confirma, otro descarta); quedan en «Riesgos» para que las decida una persona."},
     "另有 {n} 条各模型结论不同但不相反，按最近一次的结论处理；各模型的结论在清单明细里。": {"one": "Otra entrada tiene veredictos distintos pero no opuestos; se usa el más reciente y el de cada modelo está en el detalle de la lista.", "other": "Otras {n} entradas tienen veredictos distintos pero no opuestos; se usa el más reciente y el de cada modelo está en el detalle de la lista."},
+    "同一行另有 {n} 条 AI 发现，归类不同（{titles}）": {"one": "otro hallazgo de la IA en esta línea, de otro tipo ({titles})", "other": "otros {n} hallazgos de la IA en esta línea, de otros tipos ({titles})"},
     "时间额度用完": "se agotó el tiempo asignado",
     "函数太长，超出模型窗口": "función demasiado larga para la ventana del modelo",
     "原因未记录": "motivo no registrado",

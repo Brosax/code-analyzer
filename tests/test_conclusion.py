@@ -441,3 +441,29 @@ def test_a_model_answering_again_replaces_only_its_own_verdict(workspace: Worksp
                                                       {"model": "model-b", "verdict": "LIKELY"}]
     assert result["counts"]["models_split"] == 1 and result["counts"]["models_opposed"] == 0
     assert "- 各模型结论：model-a 确认成立、model-b 认为很可能成立" in conclusion.to_markdown(result, "demo")
+
+
+def test_the_ais_findings_on_one_line_are_one_row_whatever_kind_each_was_filed_under(tmp_path: Path) -> None:
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "a.c").write_text("int check(void) {\n  return 0;\n}\nint other(void) { return 1; }\n",
+                                encoding="utf-8")
+    ws = Workspace.create_at(tmp_path / "eval", source)
+    active.select_builtin(ws, "generic-sesip")
+
+    def found(pv: str, family: str, line: int, level: str = "") -> dict[str, Any]:
+        return {"pv_id": pv, "partition": "unmapped", "path": "a.c", "function": "check", "line_start": line,
+                "line_end": line, "family": family, "cluster_id": f"K{pv}", "tools": ["ai"], "priority": 5,
+                "status": "open", "origin": "ai", "sfr": [], "level_basis": "unmapped", "level": "unmapped",
+                "proposed_level": level, "ai": None}
+
+    rows = [found("PV-0001", "crypto-misuse", 2), found("PV-0002", "authentication", 2),
+            found("PV-0003", "state-machine", 2, level="error"), found("PV-0004", "buffer", 4)]
+    result = conclusion.build(ws, _Rows(rows), active.active_profile(ws),  # type: ignore[arg-type]
+                              functions={"a.c": ["check", "other"]}, manifest={"tools": {}},
+                              inventory=[{"path": "a.c", "is_header": False}])
+    assert [(r["line"], len(r["also"])) for r in result["risks"]] == [(2, 2), (4, 0)]
+    [one, _] = result["risks"]
+    assert one["level"] == "high"                         # the highest level any of the three had
+    assert {a["pv_id"] for a in one["also"]} | {one["pv_id"]} == {"PV-0001", "PV-0002", "PV-0003"}
+    assert "同一行另有 2 条 AI 发现，归类不同" in one["basis"]

@@ -295,26 +295,52 @@ class _Words:
 def _merge_same(risks: list[dict[str, Any]], lang: str) -> list[dict[str, Any]]:
     """One row per defect.  Three tools reporting the same kind of thing in the same function are one item:
     the member with the firmest verdict speaks, at the highest level any member has, and the others are
-    named in its basis (and kept, with their own numbers, in the full list)."""
+    named in its basis (and kept, with their own numbers, in the full list).
+
+    Then the AI's own findings on one line are one item whatever kind each was filed under: each lens names
+    the line where the defect happens and files it in its own words ("crypto misuse", "authentication",
+    "state machine" for one stubbed token check), so one defect came out as three rows."""
     groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for risk in risks:
         where = risk["function"] or str(risk["line"])     # at file scope only the same line is the same place
         groups.setdefault((risk["path"], where, risk["title"]), []).append(risk)
-    out = []
-    for members in groups.values():
-        members.sort(key=lambda r: (r["disputed"], _VERDICT_ORDER.get(r["verdict"], 2), _BUCKET_ORDER[r["level"]],
-                                    -r["priority"], r["line"]))
-        main, rest = members[0], members[1:]
-        main["level"] = min((r["level"] for r in members), key=lambda level: _BUCKET_ORDER[level])
-        main["also"] = [{"pv_id": r["pv_id"], "line": r["line"], "tools": r["tools"], "verdict": r["verdict"],
-                         "origin": r["origin"]} for r in rest]
-        if rest:
-            tools = sorted({tool for r in rest for tool in (r["tools"] or (["AI"] if r["origin"] == "ai" else []))})
-            lines = sorted({r["line"] for r in rest})
-            main["basis"] += tr(lang, "；") + tr(lang, "同一处另有 {n} 条同类告警（{tools}，第 {lines} 行）", n=len(rest),
-                                               tools=join(lang, tools), lines=join(lang, [str(n) for n in lines]))
-        out.append(main)
-    return out
+    out = [_fold(members, lang) for members in groups.values()]
+    by_line: dict[tuple[str, int], list[dict[str, Any]]] = {}
+    for risk in out:
+        if risk["origin"] == "ai":
+            by_line.setdefault((risk["path"], risk["line"]), []).append(risk)
+    folded = {id(members[0]): _fold(members, lang, kinds=True) for members in by_line.values() if len(members) > 1}
+    gone = {id(r) for members in by_line.values() if len(members) > 1 for r in members}
+    merged = []
+    for risk in out:
+        if id(risk) in folded:
+            merged.append(folded[id(risk)])
+        elif id(risk) not in gone:
+            merged.append(risk)
+    return merged
+
+
+def _fold(members: list[dict[str, Any]], lang: str, *, kinds: bool = False) -> dict[str, Any]:
+    """The member that speaks for ``members``, the others named in its basis.  ``kinds``: the members are
+    the AI's findings on one line, filed under different kinds."""
+    members = sorted(members, key=lambda r: (r["disputed"], _VERDICT_ORDER.get(r["verdict"], 2),
+                                             _BUCKET_ORDER[r["level"]], -r["priority"], r["line"]))
+    main, rest = members[0], members[1:]
+    main["level"] = min((r["level"] for r in members), key=lambda level: _BUCKET_ORDER[level])
+    main["also"] = [*main.get("also", []),
+                    *({"pv_id": r["pv_id"], "line": r["line"], "tools": r["tools"], "verdict": r["verdict"],
+                       "origin": r["origin"], "title": r["title"]} for r in rest),
+                    *(also for r in rest for also in r.get("also", []))]
+    if rest and kinds:
+        titles = [title for title in dict.fromkeys(r["title"] for r in rest) if title != main["title"]]
+        main["basis"] += tr(lang, "；") + tr(lang, "同一行另有 {n} 条 AI 发现，归类不同（{titles}）", n=len(rest),
+                                           titles=join(lang, titles) or main["title"])
+    elif rest:
+        tools = sorted({tool for r in rest for tool in (r["tools"] or (["AI"] if r["origin"] == "ai" else []))})
+        lines = sorted({r["line"] for r in rest})
+        main["basis"] += tr(lang, "；") + tr(lang, "同一处另有 {n} 条同类告警（{tools}，第 {lines} 行）", n=len(rest),
+                                           tools=join(lang, tools), lines=join(lang, [str(n) for n in lines]))
+    return main
 
 
 def _level_buckets(profile: Profile) -> dict[str, str]:

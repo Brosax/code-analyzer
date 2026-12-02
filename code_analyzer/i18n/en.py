@@ -218,6 +218,7 @@ EN: dict[str, Any] = {
     "- 各模型结论：{views}": "- Each model's verdict: {views}",
     "{n} 条清单条目各模型结论相反（有的确认成立、有的认为不成立），已留在“有风险”里待人确认。": {"one": "1 listed entry has models that disagree (one confirms it, another rules it out); it stays under \"Risks\" for a person to decide.", "other": "{n} listed entries have models that disagree (one confirms, another rules out); they stay under \"Risks\" for a person to decide."},
     "另有 {n} 条各模型结论不同但不相反，按最近一次的结论处理；各模型的结论在清单明细里。": {"one": "1 more entry has differing but not opposite verdicts; the latest one is used, and each model's verdict is in the list's detail view.", "other": "{n} more entries have differing but not opposite verdicts; the latest one is used, and each model's verdict is in the list's detail view."},
+    "同一行另有 {n} 条 AI 发现，归类不同（{titles}）": {"one": "1 more AI finding on this line, filed under another kind ({titles})", "other": "{n} more AI findings on this line, filed under other kinds ({titles})"},
     "时间额度用完": "time budget used up",
     "函数太长，超出模型窗口": "function too long for the model's window",
     "原因未记录": "no reason recorded",
