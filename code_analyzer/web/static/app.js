@@ -1023,11 +1023,13 @@ function drawConclusion() {
   const loc = (r) => h('span', null, h('code', null, `${r.path}:${r.line}`), r.function ? [' · ', h('code', null, `${r.function}()`)] : null);
   const risk = (r) => h('div', { class: 'concl-item' },
     h('div', null, h('span', { class: `pill lv-${r.level}` }, LEVEL_ZH[r.level] || r.level), h('b', null, r.title), ' ',
-      r.disputed ? h('span', { class: 'pill lv-unrated' }, t('AI 认为不成立 · 待人确认')) : null,
+      r.opposed ? h('span', { class: 'pill lv-unrated' }, t('模型结论相反 · 待人确认'))
+        : r.disputed ? h('span', { class: 'pill lv-unrated' }, t('AI 认为不成立 · 待人确认')) : null,
       button(t('明细'), () => openPv(r.pv_id), 'btn small ghost')),
     h('div', { class: 'concl-kv' }, kv(t('位置'), loc(r)),
       kv(t(r.reason_from === 'ai' ? '原因（AI）' : '原因（工具）'), said(r.reason, r.reason_lang)),
-      r.disputed ? kv(t('AI 意见'), said(r.ai_opinion, r.ai_opinion_lang)) : [],
+      r.disputed && !r.opposed ? kv(t('AI 意见'), said(r.ai_opinion, r.ai_opinion_lang)) : [],
+      (r.models || []).length > 1 ? kv(t('各模型结论'), r.models.map((m) => `${m.model} ${VERDICT[m.verdict] || m.verdict}`).join(t('；'))) : [],
       kv('SESIP', r.sfr.join(t('、'))), kv(t(r.fix_from === 'ai' ? '建议（AI）' : '建议（通用）'), said(r.fix, r.fix_lang)),
       kv(t('依据'), r.basis)));
   const riskRows = c.risks.slice(0, show.risks).map(risk);
@@ -1370,8 +1372,27 @@ function aiOpinion(pv) {
       ai.level_suggestion ? fact(t('建议等级'), levelChip(ai.level_suggestion)) : null,
       fact(t('来源'), h('span', { class: 'muted' }, t('{lens} 透镜 v{version} · {model} · {job} · {at}', { lens: ai.lens, version: ai.lens_version, model: ai.model, job: ai.job, at: fmtTime(ai.at) })),
         ai.lens ? button(t('看提示词'), () => showAgent(ai.lens, pv.pv_id), 'btn small ghost') : null)),
+    modelVerdicts(ai, (n) => loadSource(n)),
     h('p', { class: 'note' }, t('AI 意见只是建议：条目仍在清单中，处置由评估员决定。')),
   ];
+}
+
+/** Every model's own latest verdict on an entry, when more than one model judged it -- the entry shows the
+ *  latest, and a second model's answer must not quietly replace the first's. */
+function modelVerdicts(ai, goto) {
+  const views = ai.models || [];
+  if (views.length < 2) return null;
+  return h('div', { class: ai.opposed ? 'error-box' : 'note' },
+    h('p', null, ai.opposed ? t('各模型结论相反：这一条要由评估员判断。') : t('各模型结论不同；上面显示的是最近一次的结论。')),
+    h('table', { class: 'grid small' },
+      h('thead', null, h('tr', null, [t('模型'), t('判断'), t('置信度'), t('决定行'), t('理由'), t('来源')].map((c) => h('th', null, c)))),
+      h('tbody', null, views.map((v) => h('tr', null,
+        h('td', null, h('code', null, v.model || '?')),
+        h('td', null, verdictChip(v.verdict)),
+        h('td', null, v.confidence == null ? '—' : String(v.confidence)),
+        h('td', null, v.decisive_line ? button(String(v.decisive_line), () => goto(Number(v.decisive_line)), 'btn small ghost') : '—'),
+        h('td', { class: 'prose' }, v.summary_zh || v.rationale || '—'),
+        h('td', { class: 'faint' }, `${v.job || ''} · ${fmtTime(v.at)}`))))));
 }
 
 /** Ask the server for a review plan, show it where the button was, start only on a second click. */

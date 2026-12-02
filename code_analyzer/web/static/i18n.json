@@ -548,7 +548,12 @@
   "预览的单元": "Unit to preview",
   "这个 agent 在 {at}（{job}，{model}）看过这个单元：下面就是当时发出的请求，逐字节一致。": "This agent looked at this unit at {at} ({job}, {model}): below is the request it sent then, identical byte for byte.",
   "这个 agent 在 {at}（{job}）看过这个单元，但当时的请求和这份预览不完全一致（例如用的是另一条模型通道）。": "This agent looked at this unit at {at} ({job}), but that request and this preview are not identical (for example, it went through another model channel).",
-  "{job}（{at}）用 {lens} {old} 审查过这个单元；提示词后来改成了 {now}，旧版本的原文没有保存。下面是现在会发出的请求。": "{job} ({at}) reviewed this unit with {lens} {old}; the prompt has since changed to {now}, and the old version's text is not kept. Below is the request that would be sent now."
+  "{job}（{at}）用 {lens} {old} 审查过这个单元；提示词后来改成了 {now}，旧版本的原文没有保存。下面是现在会发出的请求。": "{job} ({at}) reviewed this unit with {lens} {old}; the prompt has since changed to {now}, and the old version's text is not kept. Below is the request that would be sent now.",
+  "模型结论相反 · 待人确认": "models disagree · for a person to decide",
+  "各模型结论": "each model's verdict",
+  "各模型结论相反：这一条要由评估员判断。": "The models disagree about this entry: the evaluator decides it.",
+  "各模型结论不同；上面显示的是最近一次的结论。": "The models' verdicts differ; the one above is the latest.",
+  "置信度": "Confidence"
  },
  "es": {
   " + 低于阈值 ": " + bajo el umbral ",
@@ -1098,6 +1103,11 @@
   "预览的单元": "Unidad para la vista previa",
   "这个 agent 在 {at}（{job}，{model}）看过这个单元：下面就是当时发出的请求，逐字节一致。": "Este agente miró esta unidad el {at} ({job}, {model}): abajo está la petición que envió entonces, idéntica byte a byte.",
   "这个 agent 在 {at}（{job}）看过这个单元，但当时的请求和这份预览不完全一致（例如用的是另一条模型通道）。": "Este agente miró esta unidad el {at} ({job}), pero aquella petición y esta vista previa no son idénticas (por ejemplo, fue por otro canal de modelo).",
-  "{job}（{at}）用 {lens} {old} 审查过这个单元；提示词后来改成了 {now}，旧版本的原文没有保存。下面是现在会发出的请求。": "{job} ({at}) revisó esta unidad con {lens} {old}; el prompt cambió después a {now} y el texto de la versión anterior no se conserva. Abajo está la petición que se enviaría ahora."
+  "{job}（{at}）用 {lens} {old} 审查过这个单元；提示词后来改成了 {now}，旧版本的原文没有保存。下面是现在会发出的请求。": "{job} ({at}) revisó esta unidad con {lens} {old}; el prompt cambió después a {now} y el texto de la versión anterior no se conserva. Abajo está la petición que se enviaría ahora.",
+  "模型结论相反 · 待人确认": "los modelos discrepan · lo decide una persona",
+  "各模型结论": "veredicto de cada modelo",
+  "各模型结论相反：这一条要由评估员判断。": "Los modelos discrepan sobre esta entrada: la decide el evaluador.",
+  "各模型结论不同；上面显示的是最近一次的结论。": "Los veredictos de los modelos difieren; el de arriba es el más reciente.",
+  "置信度": "Confianza"
  }
 }

@@ -394,3 +394,50 @@ def test_a_full_review_left_waiting_is_told_apart_from_the_reviews_the_page_can_
     assert "AI 完成 2 次审查，1 次没有排上（时间额度用完）。" in notes
     assert "AI 审查用的模型：model-a 1 次、model-b 1 次。" in notes
     assert any(n.startswith("全面审查（每个函数都读）还有 1 次没有做（时间额度用完）") for n in notes), notes
+
+
+def _named(name: str, *replies: bytes) -> Any:
+    """A fake client whose model is ``name``: a second reviewer of the same code."""
+    from fake_transport import FakeTransport  # noqa: PLC0415
+    from code_analyzer.model.client import Endpoint, ModelClient  # noqa: PLC0415
+    from code_analyzer.model.egress import open_target  # noqa: PLC0415
+    return ModelClient(Endpoint("http://127.0.0.1:11434/v1", name), transport=FakeTransport(*replies),
+                       egress=lambda ep: open_target(ep, resolver=lambda h, p: ("127.0.0.1",)))
+
+
+def test_models_that_say_opposite_things_leave_the_entry_to_a_person(workspace: Workspace, model_on: None) -> None:
+    from code_analyzer.evidence.analyze import reindex  # noqa: PLC0415
+    run(workspace, _named("model-a", reply(verdict("CONFIRMED", 6, BAD_LINE))), depth="quick", job_id="J1")
+    run(workspace, _named("model-b", reply(verdict("FALSE_POSITIVE", 6, BAD_LINE))), depth="quick", job_id="J2")
+    for _ in range(2):                    # as the job left it, and as a rebuild from the ledger replays it
+        result = build(workspace)
+        [risk] = result["risks"]
+        assert risk["opposed"] and risk["disputed"] and risk["ai_opinion"] == ""
+        assert risk["basis"] == "各模型结论相反（model-a 确认成立、model-b 认为不成立），保留待人确认"
+        assert risk["models"] == [{"model": "model-a", "verdict": "CONFIRMED"},
+                                  {"model": "model-b", "verdict": "FALSE_POSITIVE"}]
+        assert result["counts"]["models_opposed"] == 1 and result["dismissed"] == []
+        assert any(n.startswith("1 条清单条目各模型结论相反") for n in result["notes"])
+        assert part(result, "a.c")["state"] == "risk"
+        store = Store(workspace.index_path)
+        try:
+            ai = store.pv("PV-0001")["ai"]  # type: ignore[index]
+        finally:
+            store.close()
+        assert ai["verdict"] == "FALSE_POSITIVE" and ai["opposed"] and ai["split"]   # the latest is still the entry's
+        reindex(workspace)
+    text = conclusion.to_markdown(build(workspace), "demo", lang="zh")
+    assert "各模型结论相反（model-a 确认成立、model-b 认为不成立）" in text
+
+
+def test_a_model_answering_again_replaces_only_its_own_verdict(workspace: Workspace, model_on: None) -> None:
+    run(workspace, _named("model-a", reply(verdict("CONFIRMED", 6, BAD_LINE))), depth="quick", job_id="J1")
+    run(workspace, _named("model-b", reply(verdict("UNCERTAIN", 6, BAD_LINE))), depth="quick", job_id="J2")
+    run(workspace, _named("model-b", reply(verdict("LIKELY", 6, BAD_LINE))), depth="quick", job_id="J3",
+        targets=["PV-0001"])
+    result = build(workspace)
+    [risk] = result["risks"]
+    assert not risk["opposed"] and risk["models"] == [{"model": "model-a", "verdict": "CONFIRMED"},
+                                                      {"model": "model-b", "verdict": "LIKELY"}]
+    assert result["counts"]["models_split"] == 1 and result["counts"]["models_opposed"] == 0
+    assert "- 各模型结论：model-a 确认成立、model-b 认为很可能成立" in conclusion.to_markdown(result, "demo")

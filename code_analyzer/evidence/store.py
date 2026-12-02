@@ -22,7 +22,9 @@ from ..persist import jsonl_bytes
 from .findings import ParsedRun, key, line_number
 from .triage import Cluster
 
-SCHEMA_VERSION = 3
+# 4: an entry's AI opinion keeps each model's latest verdict (models / opposed / split); an older index is
+# rebuilt from the ledger, which brings back the verdicts the newest model had overwritten.
+SCHEMA_VERSION = 4
 PAGE_SIZE = 20
 
 _FINDING_COLUMNS = (
@@ -197,8 +199,22 @@ class Store:
 
     def set_ai(self, pv_id: str, opinion: dict[str, Any]) -> bool:
         """Attach the AI's (grounded) opinion.  It never moves the entry; an unmapped entry with no rule
-        proposal takes the AI's level suggestion as its proposal, for an analyst to accept or not."""
+        proposal takes the AI's level suggestion as its proposal, for an analyst to accept or not.
+
+        The latest opinion is the entry's, as before -- but each model's own latest verdict is kept beside it
+        (``models``), and ``opposed`` / ``split`` say when they disagree: a second model's answer must not
+        silently replace the first's."""
         with self.db:
+            row = self.db.execute("SELECT ai FROM pvs WHERE pv_id = ?", (pv_id,)).fetchone()
+            if row is None:
+                return False
+            previous = json.loads(row[0]) if row[0] else {}
+            models = {str(m.get("model") or ""): m for m in previous.get("models") or []}
+            if not models and previous.get("verdict"):     # stored before opinions were kept per model
+                models[str(previous.get("model") or "")] = _model_view(previous)
+            models[str(opinion.get("model") or "")] = _model_view(opinion)
+            views = sorted(models.values(), key=lambda m: m["model"])
+            opinion = {**opinion, "models": views, **disagreement(views)}
             changed = self.db.execute("UPDATE pvs SET ai = ?, ai_verdict = ? WHERE pv_id = ?",
                                       (_json(opinion), str(opinion.get("verdict", "")), pv_id)).rowcount == 1
             suggestion = str(opinion.get("level_suggestion") or "")
@@ -316,3 +332,20 @@ def _finding_values(row: dict[str, Any]) -> tuple[Any, ...]:
         str(row.get("function", "")), str(row.get("family", "")), str(row.get("cluster_id", "")),
         str(row.get("line_text_sha", "")), _rank(row.get("review_level")), _json(row),
     )
+
+
+POSITIVE_VERDICTS = ("CONFIRMED", "LIKELY")
+
+
+def _model_view(opinion: dict[str, Any]) -> dict[str, Any]:
+    """What one model said about an entry, kept beside the entry's latest opinion."""
+    return {key: opinion.get(key) for key in ("model", "verdict", "confidence", "rationale", "summary_zh",
+                                              "decisive_line", "lens", "job", "at")}
+
+
+def disagreement(views: list[dict[str, Any]]) -> dict[str, bool]:
+    """``opposed``: one model says the defect is there, another that it is not.  ``split``: the verdicts
+    differ at all (one model unsure, say)."""
+    verdicts = {str(v.get("verdict") or "") for v in views}
+    return {"opposed": bool(verdicts & set(POSITIVE_VERDICTS)) and "FALSE_POSITIVE" in verdicts,
+            "split": len(verdicts) > 1}

@@ -128,6 +128,9 @@ BINARY_SUFFIXES = {".o", ".a", ".so", ".lib", ".dll", ".bin", ".hex", ".elf", ".
                    ".obj", ".ko", ".img"}
 FAILURE_ZH = {"include": "缺头文件", "preprocessor": "预处理失败", "parse": "语法解析失败", "parsing": "这个工具解析不了这段代码",
               "timeout": "超时"}
+# What one model said, in a list of the models that disagree about an entry.
+MODEL_VERDICT_ZH = {"CONFIRMED": "确认成立", "LIKELY": "认为很可能成立", "UNCERTAIN": "无法判断",
+                    "FALSE_POSITIVE": "认为不成立"}
 _VERDICT_ORDER = {"CONFIRMED": 0, "LIKELY": 1, "": 2, "UNCERTAIN": 3, "FALSE_POSITIVE": 4}
 _BUCKET_ORDER = {"high": 0, "medium": 1, "unrated": 2}
 MAX_WALK = 50_000
@@ -155,11 +158,16 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
     open_on: Counter[str] = Counter()                   # path -> open risks
     ai_ruled_out: Counter[str] = Counter()
     uncertain_on: Counter[str] = Counter()
+    opposed_n = split_n = 0
     for row in store.all_pvs():
         ai = row.get("ai") or {}
         verdict = str(ai.get("verdict") or "")
         members = store.cluster_members(str(row.get("cluster_id") or ""))
-        confirmed = verdict in ("CONFIRMED", "LIKELY") or row.get("origin") == "ai"
+        # Models that say opposite things about an entry: neither answer is the entry's, a person decides.
+        opposed = bool(ai.get("opposed"))
+        opposed_n += opposed
+        split_n += bool(ai.get("split")) and not opposed
+        confirmed = verdict in ("CONFIRMED", "LIKELY") or row.get("origin") == "ai" or opposed
         level = _effective_level(row, ai, members[0] if members else {}, ranks, confirmed)
         bucket = buckets.get(level, "unrated")
         if row.get("level_basis") == "unmapped" and str(row.get("family") or "") in QUALITY_FAMILIES:
@@ -170,6 +178,12 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
             bucket = "unrated"
         if row.get("status") in ("false_positive", "not_exploitable"):
             dismissed.append(_item(row, members, sfr_titles, bucket, words, by="analyst"))
+        elif opposed:
+            item = _item(row, members, sfr_titles, "unrated" if bucket == "low" else bucket, words)
+            item.update(disputed=True, opposed=True, basis=tr(lang, "各模型结论相反（{views}），保留待人确认",
+                                                views=_model_views(ai, lang)))
+            risks.append(item)
+            open_on[str(row["path"])] += 1
         elif verdict == "FALSE_POSITIVE" and bucket == "high":
             # Seen on the de-labelled Juliet run: a NULL dereference cppcheck reported at level error, the
             # model answered FALSE_POSITIVE with a rationale that says the defect is proven.  A top-level
@@ -205,7 +219,14 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
     parts, other = _parts(workspace, reviews, functions, manifest, inventory, open_on, ai_ruled_out, ai_ran, lang)
     states = Counter(part["state"] for part in parts)
     notes = _notes(workspace, store, manifest, reviews, ai_ran, lang)
+    if opposed_n:
+        notes.append(tr(lang, "{n} 条清单条目各模型结论相反（有的确认成立、有的认为不成立），已留在“有风险”里待人确认。",
+                        n=opposed_n))
+    if split_n:
+        notes.append(tr(lang, "另有 {n} 条各模型结论不同但不相反，按最近一次的结论处理；各模型的结论在清单明细里。",
+                        n=split_n))
     counts = {"disputed": sum(1 for r in risks if r["disputed"]),
+              "models_opposed": opposed_n, "models_split": split_n,
               "high": sum(1 for r in risks if r["level"] == "high"),
               "medium": sum(1 for r in risks if r["level"] == "medium"),
               "unrated": sum(1 for r in risks if r["level"] == "unrated"),
@@ -368,9 +389,19 @@ def _item(row: dict[str, Any], members: list[dict[str, Any]], sfr_titles: dict[s
         "sfr": [sfr_titles.get(link["id"], link["id"]) for link in row.get("sfr") or []],
         "basis": basis, "verdict": verdict, "origin": "ai" if from_ai else "tool", "tools": tools,
         "priority": int(row.get("priority") or 0), "dismissed_by": by, "disputed": False, "ai_opinion": "",
-        "also": [],
+        "also": [], "opposed": False,
+        # each model's verdict, when more than one model judged this entry
+        "models": [{"model": str(v.get("model") or ""), "verdict": str(v.get("verdict") or "")}
+                   for v in ai.get("models") or []] if len(ai.get("models") or []) > 1 else [],
         "ai_opinion_lang": "",
     }
+
+
+def _model_views(ai: dict[str, Any], lang: str = "zh") -> str:
+    """"model-a 确认成立、model-b 认为不成立"."""
+    return join(lang, [tr(lang, "{model} {verdict}", model=v.get("model") or "?",
+                          verdict=tr(lang, MODEL_VERDICT_ZH.get(str(v.get("verdict")), str(v.get("verdict")))))
+                       for v in ai.get("models") or []])
 
 
 def _improve(store: Store, low: list[tuple[str, str]], lang: str = "zh") -> list[dict[str, Any]]:
@@ -648,6 +679,8 @@ def to_markdown(result: dict[str, Any], name: str, *, source: str = "", at: str 
         if risk["fix"]:
             lines.append(t("- 建议（AI）：{text}" if risk["fix_from"] == "ai" else "- 建议（通用）：{text}",
                            text=marked(risk["fix"], risk.get("fix_lang", ""))))
+        if len(risk.get("models") or []) > 1 and not risk.get("opposed"):
+            lines.append(t("- 各模型结论：{views}", views=_model_views({"models": risk["models"]}, lang)))
         lines += [t("- 依据：{text}", text=risk["basis"]), ""]
     if result["dismissed"]:
         lines += [t("另有 {n} 条工具告警被判为不成立，没有列在上面：", n=len(result["dismissed"])), ""]
