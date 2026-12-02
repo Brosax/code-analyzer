@@ -19,6 +19,7 @@ from typing import Any
 from ..evidence.workspace import Workspace, _atomic
 from ..llm.index import build_index
 from ..persist import json_bytes
+from .facts import FACTS_VERSION, ProjectFacts, extract
 
 INDEX_VERSION = 1
 MAX_SOURCE_BYTES = 4 * 1024 * 1024
@@ -54,6 +55,22 @@ class CodeIndex:
             for function in items:
                 self.by_name.setdefault(function.name, []).append(function)
         self._lines: dict[str, list[str]] = {}
+        # What the whole tree says about a unit (facts.py).  Read from its own cache on first use: the
+        # conclusion page builds a CodeIndex on every refresh and needs none of it.
+        self._facts: ProjectFacts | None = None
+        self._facts_path: Path | None = None
+        self._defines: list[str] = []
+
+    @property
+    def facts(self) -> ProjectFacts | None:
+        if self._facts is None and self._facts_path is not None and self._facts_path.is_file():
+            self._facts = ProjectFacts(json.loads(self._facts_path.read_text(encoding="utf-8")),
+                                       defines=self._defines)
+        return self._facts
+
+    @facts.setter
+    def facts(self, value: ProjectFacts | None) -> None:
+        self._facts = value
 
     # -- building ---------------------------------------------------------------------------------
     @classmethod
@@ -63,10 +80,15 @@ class CodeIndex:
         raw = inventory_path.read_bytes()
         digest = hashlib.sha256(raw).hexdigest()[:20]
         cache = workspace.root / "aireview" / f"code-index-v{INDEX_VERSION}-{digest}.json"
-        if cache.is_file():
-            return cls(workspace.source, json.loads(cache.read_text(encoding="utf-8")))
+        facts_cache = workspace.root / "aireview" / f"project-facts-v{FACTS_VERSION}-{digest}.json"
+        if cache.is_file() and facts_cache.is_file():
+            index = cls(workspace.source, json.loads(cache.read_text(encoding="utf-8")))
+            index._facts_path, index._defines = facts_cache, _defines(workspace)
+            return index
         inventory = [item for item in json.loads(raw).get("files") or [] if isinstance(item, dict)]
         full = build_index(workspace.source, inventory, cancelled=cancelled)
+        facts_cache.parent.mkdir(parents=True, exist_ok=True)
+        _atomic(facts_cache, json_bytes(extract(full)))
         slim = {"version": INDEX_VERSION, "files": {}}
         for path, record in full["files"].items():
             functions = [{"name": f["name"], "line_start": f["line_start"], "line_end": f["line_end"],
@@ -77,7 +99,9 @@ class CodeIndex:
                 slim["files"][path] = functions
         cache.parent.mkdir(parents=True, exist_ok=True)
         _atomic(cache, json_bytes(slim))
-        return cls(workspace.source, slim)
+        index = cls(workspace.source, slim)
+        index._facts_path, index._defines = facts_cache, _defines(workspace)
+        return index
 
     # -- lookup -----------------------------------------------------------------------------------
     def functions(self) -> Iterator[Function]:
@@ -136,3 +160,13 @@ class CodeIndex:
         text = self.text_lines(path)
         start, end = max(1, start), min(len(text), end)
         return {n: text[n - 1] for n in range(start, end + 1)}
+
+
+def _defines(workspace: Workspace) -> list[str]:
+    """The ``-D`` the analysers are given (the build context): the only macro values not written in the tree."""
+    # Imported here: evidence.analyze imports the planner, and the planner imports this module.
+    from ..evidence.analyze import current_buildctx
+    try:
+        return [str(item) for item in current_buildctx(workspace)["build"].get("define") or []]
+    except Exception:     # a build context that no longer parses must not cost the review its facts
+        return []

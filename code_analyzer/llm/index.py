@@ -50,6 +50,7 @@ _IDENT = re.compile(r"[A-Za-z_]\w*")
 _CALL = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
 _DIRECTIVE_NAME = re.compile(r"#\s*(\w+)")
 _INCLUDE_TARGET = re.compile(r"#\s*include\s*([<\"])([^>\"]*)")
+_INCLUDE_MACRO = re.compile(r"#\s*include\s+([A-Za-z_]\w*)")
 _DEFINE_NAME = re.compile(r"#\s*define\s+([A-Za-z_]\w*)(\()?")
 _REJECT_LEAD = re.compile(
     r"^\s*(?:if|while|for|switch|do|else|return|case|default|try|catch|typedef|sizeof|goto)\b"
@@ -504,11 +505,18 @@ def _includes(
         # The quoted form is a string literal, so pass A blanked it: the target
         # has to be read back out of the original text.
         match = _INCLUDE_TARGET.match(text[item["start"]:item["end"]])
-        result.append({
+        record = {
             "target": match.group(2) if match else "",
             "system": bool(match) and match.group(1) == "<",
             "line": line_of(starts, item["start"]),
-        })
+        }
+        if match is None:
+            # ``#include CMSIS_device_header``: the target is whatever the macro says, which only its
+            # definitions can tell (aireview/facts.py follows them).
+            computed = _INCLUDE_MACRO.match(text[item["start"]:item["end"]])
+            if computed is not None:
+                record["macro"] = computed.group(1)
+        result.append(record)
     return result
 
 

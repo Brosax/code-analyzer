@@ -82,7 +82,9 @@ show in the page's language (`reason_lang` / `fix_lang` / `ai_opinion_lang`: `""
   (sesip/conclusion.py; the words are built server-side in `?lang`).
   - Risk = `{"pv_id", "level": "high"|"medium"|"unrated", "title", "path", "line", "function", "reason",
     "reason_from": "ai"|"tool", "fix", "fix_from": "ai"|"generic"|"", "sfr": [names], "basis", "verdict",
-    "origin", "dismissed_by": ""|"ai"|"analyst"}`. Levels come from the profile: its top level is `high`, the
+    "origin", "dismissed_by": ""|"ai"|"analyst", "unbuilt"}`. `unbuilt` (2026-12-02): one sentence when the
+    entry is in a header that no translation unit of the tree includes, else ""; a fact the program read from
+    the #include directives, which never moves the entry. Levels come from the profile: its top level is `high`, the
     others at or above `pv_min_level` are `medium`; an entry no rule graded takes the AI's or a proposed
     rule's level.
   - Part = one source file: `{"path", "state", "functions", "looked", "tools", "why"}`. `clear` -- the only
@@ -110,7 +112,11 @@ show in the page's language (`reason_lang` / `fix_lang` / `ai_opinion_lang`: `""
     "function", "family", "line_start", "line_end", "members", "tools": "cppcheck,flawfinder", "priority",
     "status": "open"|"confirmed"|"false_positive"|"not_exploitable"|"needs_test", "note"}`
 - `GET /api/e/<id>/pvs/<pv_id>` → `{"pv": PvRow + {"priority_why": {…}, "anchor", "cluster_id"}, "members": [FindingRow],
-  "source": SourceView}`
+  "source": SourceView, "tree": TreeFacts}`
+  - TreeFacts (2026-12-02, `aireview/facts.py`): what the program read off the whole tree about the entry's unit,
+    worded in the request's `lang`; `{}` when there is nothing to say. `{"state": "included"|"unreferenced"|
+    "unknown"|"unit", "statement", "outer": [{"line", "text"}], "macros": [{"name", "in_condition", "definitions":
+    [{"path", "line", "text", "guard"}], "notes": [str]}], "macros_more", "note"}`. Computed, never a verdict.
   - FindingRow = `{"tool", "rule_id", "line", "column", "review_level", "original_severity", "message", "cwe",
     "evidence_context", "fingerprint"}`
   - SourceView = `{"path", "start", "end", "lines": [{"n": 12, "text": "…", "marked": true}]}` (untrusted text)

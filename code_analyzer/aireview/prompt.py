@@ -15,8 +15,9 @@ from typing import Any
 from ..evidence.grounding import Shown
 from ..kernel.codecs import data_block, escape_untrusted, finding_text
 from ..sesip.profile import Profile
-from ..sesip.relevance import Target
+from ..sesip.relevance import Target, unit_facts
 from . import contracts
+from . import facts as facts_mod
 from .code import CodeIndex
 from .lenses import Lens
 
@@ -72,6 +73,9 @@ def build(target: Target, lens: Lens, code: CodeIndex, profile: Profile, *,
     if neighbours:
         parts.append("Callers and callees (signatures only, static approximation):\n"
                      + data_block(neighbours, source="call graph"))
+    facts = _facts(target, code)
+    if facts:
+        parts.append(facts)
     for name, text in extra_code or []:
         parts.append(f"Definition of {name}, as requested (context only; report defects in the unit above):\n"
                      + data_block(text, source=name))
@@ -86,17 +90,33 @@ def system_message(lens: Lens, *, sfr_id: str = "", sfr_text: str = "", allow_ne
 
 
 def appended(contract: str, *, allow_need: bool = True) -> str:
-    """The part of the system message no lens writes: the answer format and the untrusted-data rule."""
-    return "\n\n".join([contracts.instructions(contract, allow_need=allow_need), contracts.DATA_RULE])
+    """The part of the system message no lens writes: the answer format, for a verdict how to read the
+    project facts, and the untrusted-data rule."""
+    parts = [contracts.instructions(contract, allow_need=allow_need)]
+    if contract in facts_mod.FOR_CONTRACTS:
+        parts.append(contracts.FACTS_RULE)
+    return "\n\n".join([*parts, contracts.DATA_RULE])
 
 
-def need_code(code: CodeIndex, names: list[str]) -> list[tuple[str, str]]:
-    """The definitions a lens asked for, bounded; unknown names are said to be unknown."""
+def _facts(target: Target, code: CodeIndex) -> str:
+    """What the whole tree says about this unit (facts.py), fenced like any other material from the tree."""
+    text = unit_facts(code, target)
+    if not text or code.facts is None:
+        return ""
+    return (facts_mod.HEADING.format(files=len(code.facts.files)) + "\n"
+            + data_block(text, source="project facts"))
+
+
+def need_code(code: CodeIndex, names: list[str], *, path: str = "") -> list[tuple[str, str]]:
+    """The definitions a lens asked for, bounded; unknown names are said to be unknown.  A name may be a
+    function or a macro: the answer format offers both."""
     out = []
     for name in names[:contracts.MAX_NEED]:
         found = code.named(name)
         if not found:
-            out.append((name, f"(no definition of {name} in the scanned tree)"))
+            macro = code.facts.macro_text(name, path) if code.facts is not None else ""
+            out.append((name, f"every #define of {name} in the scanned tree:\n{macro}" if macro
+                        else f"(no definition of {name} in the scanned tree)"))
             continue
         function = found[0]
         lines = code.lines(function.path, function.line_start,

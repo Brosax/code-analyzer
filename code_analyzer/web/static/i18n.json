@@ -567,7 +567,21 @@
   "完整理由": "Full reasoning",
   "模型结论相反 · 评估员已确认": "Models disagree · confirmed by the evaluator",
   "确认成立": "Confirm",
-  "评估员判断：": "Evaluator's decision:"
+  "评估员判断：": "Evaluator's decision:",
+  "位于 {guard} 内": "inside {guard}",
+  "各模型结论相反": "The models disagree",
+  "所在条件": "Enclosing conditions",
+  "构建": "Build",
+  "构建（程序）": "Build (program)",
+  "没有哪一个模型的结论代表这一条；置信度是各模型自己报的，不同模型之间不能比较。": "No model speaks for this entry. Each confidence is the model's own and cannot be compared across models.",
+  "没有文件包含": "no file includes it",
+  "相关宏": "Macros involved",
+  "第 {n} 行": "line {n}",
+  "还有 {n} 个宏没有列出": {
+   "one": "1 more macro not listed",
+   "other": "{n} more macros not listed"
+  },
+  "项目事实（程序算出，不是 AI 的意见）": "Project facts (computed by the program, not an AI opinion)"
  },
  "es": {
   " + 低于阈值 ": " + bajo el umbral ",
@@ -1136,6 +1150,20 @@
   "完整理由": "Razonamiento completo",
   "模型结论相反 · 评估员已确认": "Los modelos discrepan · confirmada por el evaluador",
   "确认成立": "Confirmar",
-  "评估员判断：": "Decisión del evaluador:"
+  "评估员判断：": "Decisión del evaluador:",
+  "位于 {guard} 内": "dentro de {guard}",
+  "各模型结论相反": "Los modelos discrepan",
+  "所在条件": "Condiciones que lo encierran",
+  "构建": "Compilación",
+  "构建（程序）": "Compilación (programa)",
+  "没有哪一个模型的结论代表这一条；置信度是各模型自己报的，不同模型之间不能比较。": "Ningún modelo habla por esta entrada. Cada confianza es la del propio modelo y no se puede comparar entre modelos.",
+  "没有文件包含": "ningún archivo la incluye",
+  "相关宏": "Macros implicadas",
+  "第 {n} 行": "línea {n}",
+  "还有 {n} 个宏没有列出": {
+   "one": "1 macro más sin listar",
+   "other": "{n} macros más sin listar"
+  },
+  "项目事实（程序算出，不是 AI 的意见）": "Hechos del proyecto (calculados por el programa, no una opinión de la IA)"
  }
 }

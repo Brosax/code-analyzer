@@ -1025,8 +1025,9 @@ function drawConclusion() {
     h('div', null, h('span', { class: `pill lv-${r.level}` }, LEVEL_ZH[r.level] || r.level), h('b', null, r.title), ' ',
       r.opposed ? h('span', { class: 'pill lv-unrated' }, t(r.decided ? '模型结论相反 · 评估员已确认' : '模型结论相反 · 待人确认'))
         : r.disputed ? h('span', { class: 'pill lv-unrated' }, t('AI 认为不成立 · 待人确认')) : null,
+      r.unbuilt ? h('span', { class: 'pill lv-unrated' }, t('没有文件包含')) : null,
       button(t('明细'), () => openPv(r.pv_id), 'btn small ghost')),
-    h('div', { class: 'concl-kv' }, kv(t('位置'), loc(r)),
+    h('div', { class: 'concl-kv' }, kv(t('位置'), loc(r)), kv(t('构建（程序）'), r.unbuilt),
       r.reason ? kv(t(r.reason_from === 'ai' ? '原因（AI）' : '原因（工具）'), said(r.reason, r.reason_lang)) : [],
       r.disputed && !r.opposed ? kv(t('AI 意见'), said(r.ai_opinion, r.ai_opinion_lang)) : [],
       !r.opposed && (r.models || []).length > 1 ? kv(t('各模型结论'), r.models.map((m) => `${m.model} ${VERDICT[m.verdict] || m.verdict}`).join(t('；'))) : [],
@@ -1384,9 +1385,32 @@ function renderEvidence(panel) {
     section(`${pv.pv_id} · ${pv.family || ''} ${pv.function || ''}`, [facts, dispose],
       button(t('‹ 回到清单'), () => setTab('list'), 'btn small ghost')),
     section(t('优先级构成'), whyList(pv)),
+    treeFacts(S.pv.tree),
     section(t('AI 意见'), aiOpinion(pv)),
     section(t('成员发现（{n}）', { n: members.length }), membersTable(members)),
     section(t('源码'), sourcePanel()));
+}
+
+/** What the program read off the whole source tree about this entry's unit: is the file built at all, which
+ *  #if arms enclose it, how the macros they test are defined.  Computed, shown above what any model said, so
+ *  a rationale can be checked against it.  Worded by the server (aireview/facts.py describe()). */
+function treeFacts(tree) {
+  if (!tree || !(tree.statement || (tree.outer || []).length || (tree.macros || []).length)) return null;
+  const fact = (label, ...value) => [h('dt', null, label), h('dd', null, value)];
+  const macro = (m) => h('div', null, h('code', null, m.name),
+    h('ul', { class: 'small' }, m.definitions.map((d) => h('li', null,
+      h('span', { class: 'faint' }, `${d.path}:${d.line} `), h('code', { class: 'quote' }, d.text),
+      d.guard ? h('span', { class: 'muted' }, ' ', t('位于 {guard} 内', { guard: d.guard })) : null)),
+    m.notes.map((n) => h('li', { class: 'muted' }, n))));
+  return section(t('项目事实（程序算出，不是 AI 的意见）'), [
+    h('dl', { class: 'facts' },
+      tree.statement ? fact(t('构建'), tree.state === 'unreferenced' ? h('span', { class: 'pill lv-unrated' }, t('没有文件包含')) : null,
+        ' ', h('span', { class: 'prose' }, tree.statement)) : null,
+      (tree.outer || []).length ? fact(t('所在条件'), h('ul', { class: 'small' }, tree.outer.map((a) => h('li', null,
+        h('span', { class: 'faint' }, t('第 {n} 行', { n: a.line }), ' '), h('code', { class: 'quote' }, a.text))))) : null,
+      (tree.macros || []).length ? fact(t('相关宏'), tree.macros.map(macro),
+        tree.macros_more ? h('p', { class: 'small muted' }, t('还有 {n} 个宏没有列出', { n: tree.macros_more })) : null) : null),
+    h('p', { class: 'note' }, tree.note)]);
 }
 
 /** The AI's grounded verdict on an entry, or a way to ask for one.  Advice only: it never moves the entry. */
@@ -1399,6 +1423,17 @@ function aiOpinion(pv) {
   }
   const line = Number(ai.decisive_line) || 0;
   const fact = (label, ...value) => [h('dt', null, label), h('dd', null, value)];
+  if (ai.opposed) {
+    // Opposite verdicts: no model speaks for the entry, so none of them gets the headline -- the latest
+    // answer with the highest confidence is not the better argued one.
+    return [
+      h('dl', { class: 'facts' }, fact(t('判断'), h('span', { class: 'pill lv-unrated' }, t('各模型结论相反')),
+        h('span', { class: 'muted' }, ' ', t('没有哪一个模型的结论代表这一条；置信度是各模型自己报的，不同模型之间不能比较。'))),
+        ai.lens ? fact(t('来源'), button(t('看提示词'), () => showAgent(ai.lens, pv.pv_id), 'btn small ghost')) : null),
+      modelVerdicts(ai, (n) => loadSource(n)),
+      h('p', { class: 'note' }, t('AI 意见只是建议：条目仍在清单中，处置由评估员决定。')),
+    ];
+  }
   return [
     h('dl', { class: 'facts' },
       fact(t('判断'), verdictChip(ai.verdict), h('span', { class: 'muted' }, t(' 置信度 {n}', { n: ai.confidence }))),

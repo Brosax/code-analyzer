@@ -376,4 +376,29 @@ ES: dict[str, Any] = {
         "CODE_ANALYZER_NO_MODEL=1: el canal del modelo está desactivado; los botones siguen funcionando",
     "还没有钉住模型主机：在「档案」页点「钉住本地模型主机」":
         "Aún no hay host del modelo fijado: en la pestaña Perfil, pulsa «Fijar el host del modelo local»",
+    # what the whole tree says about a file (aireview/facts.py)
+    '这是头文件。扫描的 {total} 个翻译单元里至少有 {n} 个通过 #include 包含它。':
+        'Este archivo es una cabecera. Al menos {n} de las {total} unidades de traducción analizadas la alcanzan mediante #include.',
+    '这是头文件。扫描的 {total} 个翻译单元都没有通过 #include 包含它：只有 {n} 个同样没被包含的文件提到它。':
+        {'one': 'Este archivo es una cabecera. Ninguna de las {total} unidades de traducción analizadas la alcanza mediante #include: solo la nombra 1 archivo que tampoco se incluye.', 'other': 'Este archivo es una cabecera. Ninguna de las {total} unidades de traducción analizadas la alcanza mediante #include: solo la nombran {n} archivos que tampoco se incluyen.'},
+    '这是头文件。扫描的 {total} 个翻译单元都没有通过 #include 包含它：源码里没有任何 #include 提到 {name}。':
+        'Este archivo es una cabecera. Ninguna de las {total} unidades de traducción analizadas la alcanza mediante #include: ningún #include del código nombra {name}.',
+    '另有 {n} 处 #include 的目标取自源码树里没有定义的宏（{macros}），只有编译命令行指定的文件才可能把它带进来。':
+        {'one': ' 1 #include toma su destino de una macro que el árbol no define ({macros}); solo un archivo indicado en la línea de órdenes del compilador podría incluirla.', 'other': ' {n} directivas #include toman su destino de macros que el árbol no define ({macros}); solo un archivo indicado en la línea de órdenes del compilador podría incluirla.'},
+    '这是头文件。有 #include 提到 {name}，但源码树里不止一个文件叫这个名字，无法确定翻译单元包含的是不是这一个。':
+        'Este archivo es una cabecera. Un #include nombra {name}, pero más de un archivo del árbol tiene ese nombre, así que no se sabe si alguna unidad de traducción incluye este.',
+    '分析工具的命令行给出：{value}':
+        'indicado en la línea de órdenes de los analizadores: {value}',
+    '另有 {n} 处定义在与本文件有 #include 关系的文件里':
+        {'one': '1 definición más en un archivo conectado con este por #include', 'other': '{n} definiciones más en archivos conectados con este por #include'},
+    '另有 {n} 处定义在与本文件没有 #include 关系的文件里':
+        {'one': '1 definición más en un archivo no conectado con este por #include', 'other': '{n} definiciones más en archivos no conectados con este por #include'},
+    '源码树里没有任何 #define，分析工具的命令行也没有给出（编译器或编译命令行仍可能定义它）':
+        'ningún #define en todo el árbol, ni en la línea de órdenes de los analizadores (un compilador o una línea de órdenes de compilación aún pueden definirla)',
+    '以上由程序读取整棵源码树的 #include、#if、#define 得出：没有运行预处理器，也不是判定，条目仍在清单里。':
+        'Leído por el programa en las directivas #include, #if y #define de todo el árbol: no se ejecutó ningún preprocesador y no es un veredicto. La entrada sigue en la lista.',
+    '{n} 条风险所在的头文件没有被任何翻译单元包含（见各条的“构建”一行）。这是程序读 #include 得出的事实，不是判定：这些条目仍在清单里。':
+        {'one': '1 riesgo está en una cabecera que ninguna unidad de traducción incluye (véase su línea «Compilación»). Es un hecho que el programa leyó en las directivas #include, no un veredicto: la entrada sigue en la lista.', 'other': '{n} riesgos están en cabeceras que ninguna unidad de traducción incluye (véase la línea «Compilación» de cada uno). Es un hecho que el programa leyó en las directivas #include, no un veredicto: las entradas siguen en la lista.'},
+    '- 构建（程序）：{text}':
+        '- Compilación (programa): {text}',
 }

@@ -178,6 +178,9 @@ def test_the_whole_flow_with_buttons_only(server: App, tmp_path: Path) -> None:
     listing = client.get(f"/api/e/{evaluation}/pvs?partition=main")
     [row] = listing["rows"]
     detail = client.get(f"/api/e/{evaluation}/pvs/{row['pv_id']}")
+    # What the whole tree says about the entry's unit rides along (aireview/facts.py); a two-file sample
+    # with no conditions around the entry has nothing to say, and says nothing.
+    assert detail["tree"] == {}
     assert len(detail["members"]) == 2 and any(line["marked"] for line in detail["source"]["lines"])
 
     marked = client.post(f"/api/e/{evaluation}/pvs/{row['pv_id']}/status",

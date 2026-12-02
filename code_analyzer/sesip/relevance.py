@@ -17,8 +17,10 @@ T2 -- look: functions in the TOE that the profile ties to an SFR -- a TSFI
 
 Every (unit, lens) pair carries the reasons it was chosen, so the coverage
 page can say why something was or was not looked at.  Re-review is keyed on
-the text of the unit: unchanged code with the same lens version is not paid
-for twice.
+the text of the unit -- and, for a verify, on the project facts shown under
+it -- so unchanged code with the same lens version is not paid for twice, and
+a verdict argued from another file's ``#define`` is asked for again when that
+definition changes.
 """
 from __future__ import annotations
 
@@ -26,6 +28,7 @@ import hashlib
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..aireview import facts as facts_mod
 from ..aireview import lenses as lens_mod
 from ..aireview.code import CodeIndex, Function
 from ..sesip.catalogue import BY_NAME
@@ -59,12 +62,14 @@ class Target:
     sfr_id: str = ""          # the SFR a sfr-generic look is for
     module: str = ""
     text_sha: str = ""        # sha256 of the unit's lines: the re-review key
+    facts_sha: str = ""       # sha256 of the project facts a verify is shown with them: part of that key
     extra: dict[str, Any] = field(default_factory=dict)
 
     @property
     def review_key(self) -> str:
         version = lens_mod.get(self.lens).version
-        return f"{self.tier}:{self.key}:{self.lens}@{version}:{self.text_sha[:16]}"
+        key = f"{self.tier}:{self.key}:{self.lens}@{version}:{self.text_sha[:16]}"
+        return f"{key}:{self.facts_sha[:12]}" if self.facts_sha else key
 
     def as_dict(self) -> dict[str, Any]:
         return {"tier": self.tier, "key": self.key, "lens": self.lens, "path": self.path, "function": self.function,
@@ -91,6 +96,17 @@ def unit_text_sha(code: CodeIndex, path: str, start: int, end: int) -> str:
     return hashlib.sha256("\n".join(lines[n] for n in sorted(lines)).encode("utf-8")).hexdigest()
 
 
+def unit_facts(code: CodeIndex, target: Target) -> str:
+    """The project facts a lens is shown under this unit ("" for a lens that is not given them, or when the
+    tree says nothing).  A verdict may rest on them -- another file's ``#define``, who includes this file --
+    so they are part of what "this code" means when asking whether it was already reviewed."""
+    if lens_mod.get(target.lens).contract not in facts_mod.FOR_CONTRACTS or code.facts is None:
+        return ""
+    on_lines = code.lines(target.path, target.focus[0], target.focus[1]).values()
+    return facts_mod.render(code.facts.for_unit(target.path, target.line_start, target.line_end, target.focus,
+                                                on_lines))
+
+
 def pv_unit(code: CodeIndex, row: dict[str, Any]) -> tuple[str, int, int]:
     """The function around an entry, or a window when it sits at file scope."""
     path, start, end = str(row["path"]), int(row["line_start"]), int(row["line_end"])
@@ -112,6 +128,8 @@ def plan(*, pvs: list[dict[str, Any]], code: CodeIndex, profile: Profile, review
 
     def keep(target: Target, *, named: bool = False) -> None:
         target.text_sha = unit_text_sha(code, target.path, target.line_start, target.line_end)
+        facts = unit_facts(code, target)
+        target.facts_sha = hashlib.sha256(facts.encode("utf-8")).hexdigest() if facts else ""
         if not target.text_sha or not code.text_lines(target.path):
             skip("source not readable")
         elif target.review_key in reviewed and not named:  # asked for by name: look again (the cache answers)

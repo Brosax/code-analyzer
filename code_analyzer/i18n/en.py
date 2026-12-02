@@ -365,4 +365,29 @@ EN: dict[str, Any] = {
         "CODE_ANALYZER_NO_MODEL=1: the model lane is off; the buttons still work",
     "还没有钉住模型主机：在「档案」页点「钉住本地模型主机」":
         "No model host pinned yet: on the Profile tab, click \"Pin the local model host\"",
+    # what the whole tree says about a file (aireview/facts.py)
+    '这是头文件。扫描的 {total} 个翻译单元里至少有 {n} 个通过 #include 包含它。':
+        'This file is a header. At least {n} of the {total} translation units scanned reach it through #include.',
+    '这是头文件。扫描的 {total} 个翻译单元都没有通过 #include 包含它：只有 {n} 个同样没被包含的文件提到它。':
+        {'one': 'This file is a header. None of the {total} translation units scanned reaches it through #include: it is named only by 1 file that is not included either.', 'other': 'This file is a header. None of the {total} translation units scanned reaches it through #include: it is named only by {n} files that are not included either.'},
+    '这是头文件。扫描的 {total} 个翻译单元都没有通过 #include 包含它：源码里没有任何 #include 提到 {name}。':
+        'This file is a header. None of the {total} translation units scanned reaches it through #include: no #include in the source names {name}.',
+    '另有 {n} 处 #include 的目标取自源码树里没有定义的宏（{macros}），只有编译命令行指定的文件才可能把它带进来。':
+        {'one': " 1 #include takes its target from a macro the tree does not define ({macros}); only a file named on the compiler's command line could bring it in.", 'other': " {n} #include directives take their target from macros the tree does not define ({macros}); only a file named on the compiler's command line could bring it in."},
+    '这是头文件。有 #include 提到 {name}，但源码树里不止一个文件叫这个名字，无法确定翻译单元包含的是不是这一个。':
+        'This file is a header. An #include names {name}, but more than one file in the tree has that name, so it is not known whether a translation unit includes this one.',
+    '分析工具的命令行给出：{value}':
+        "given on the analysers' command line: {value}",
+    '另有 {n} 处定义在与本文件有 #include 关系的文件里':
+        {'one': '1 more definition in a file connected to this one by #include', 'other': '{n} more definitions in files connected to this one by #include'},
+    '另有 {n} 处定义在与本文件没有 #include 关系的文件里':
+        {'one': '1 more definition in a file not connected to this one by #include', 'other': '{n} more definitions in files not connected to this one by #include'},
+    '源码树里没有任何 #define，分析工具的命令行也没有给出（编译器或编译命令行仍可能定义它）':
+        "no #define anywhere in the tree, and none on the analysers' command line (a compiler or a build command line may still define it)",
+    '以上由程序读取整棵源码树的 #include、#if、#define 得出：没有运行预处理器，也不是判定，条目仍在清单里。':
+        'Read by the program from the #include, #if and #define directives of the whole tree: no preprocessor was run, and this is not a verdict. The entry stays on the list.',
+    '{n} 条风险所在的头文件没有被任何翻译单元包含（见各条的“构建”一行）。这是程序读 #include 得出的事实，不是判定：这些条目仍在清单里。':
+        {'one': '1 risk is in a header that no translation unit includes (see its "Build" line). That is a fact the program read from the #include directives, not a verdict: the entry stays on the list.', 'other': '{n} risks are in headers that no translation unit includes (see the "Build" line of each). That is a fact the program read from the #include directives, not a verdict: the entries stay on the list.'},
+    '- 构建（程序）：{text}':
+        '- Build (program): {text}',
 }

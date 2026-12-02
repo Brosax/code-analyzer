@@ -1,6 +1,6 @@
 +++
 id = "verify"
-version = "1.3.0"
+version = "1.4.0"
 contract = "verdict"
 title = "Verification of one candidate"
 sfr_catalogue = []
@@ -22,6 +22,8 @@ You judge one candidate in a SESIP evaluation: one or more static-analyser findi
    - LIKELY: the defect is real on the shown lines, but whether it triggers depends on a caller, macro or configuration not shown.
    - UNCERTAIN: the deciding fact is not shown. This is a correct answer, not a failure; prefer it to a guess.
    - FALSE_POSITIVE: only when a shown line rules the defect out. That line is the decisive line, and you quote it.
+
+Project facts, when given below the unit, are computed from the whole scanned tree: use them as you use a shown line.
 
 Agreement between analysers is not proof: they share blind spots, and three rows on one line are still one claim to check. A candidate reported by a single analyser is not suspect for being alone. Judge the code, not the count.
 

@@ -134,12 +134,16 @@ MODEL_VERDICT_ZH = {"CONFIRMED": "确认成立", "LIKELY": "认为很可能成�
 _VERDICT_ORDER = {"CONFIRMED": 0, "LIKELY": 1, "": 2, "UNCERTAIN": 3, "FALSE_POSITIVE": 4}
 _BUCKET_ORDER = {"high": 0, "medium": 1, "unrated": 2}
 MAX_WALK = 50_000
+HEADER_SUFFIXES = {".h", ".hh", ".hpp", ".hxx", ".h++"}
 
 
 def build(workspace: Workspace, store: Store, profile: Profile, *, functions: dict[str, list[str]] | None = None,
           manifest: dict[str, Any] | None = None, inventory: list[dict[str, Any]] | None = None,
-          lang: str = "zh") -> dict[str, Any]:
+          lang: str = "zh", code: Any = None) -> dict[str, Any]:
     """``functions``: path -> the names of the functions in it (None: no function index yet).
+
+    ``code``: the function index (aireview/code.py), for what the whole tree says about a file -- an entry
+    in a header that no translation unit includes says so on its row.  It stays on the list all the same.
 
     ``lang``: the page's words.  What the AI wrote for the page it wrote in Chinese; in another language
     its translation is used when one was made (``ai_translation`` records), else the AI's own English
@@ -222,6 +226,7 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
             if verdict == "UNCERTAIN":
                 uncertain_on[str(row["path"])] += 1
     risks = _merge_same(risks, lang)
+    unbuilt_n = _mark_unbuilt(code, [*risks, *dismissed], lang)
     risks.sort(key=lambda r: (_BUCKET_ORDER[r["level"]], _VERDICT_ORDER.get(r["verdict"], 2), -r["priority"],
                               r["path"], r["line"]))
 
@@ -229,6 +234,9 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
     parts, other = _parts(workspace, reviews, functions, manifest, inventory, open_on, ai_ruled_out, ai_ran, lang)
     states = Counter(part["state"] for part in parts)
     notes = _notes(workspace, store, manifest, reviews, ai_ran, lang)
+    if unbuilt_n:
+        notes.append(tr(lang, "{n} 条风险所在的头文件没有被任何翻译单元包含（见各条的“构建”一行）。这是程序读 #include 得出的"
+                              "事实，不是判定：这些条目仍在清单里。", n=unbuilt_n))
     if opposed_n - opposed_decided:
         notes.append(tr(lang, "{n} 条清单条目各模型结论相反（有的确认成立、有的认为不成立），已留在“有风险”里待人确认；"
                               "每个模型的判断、引用的代码行和理由都写在该条目下。", n=opposed_n - opposed_decided))
@@ -430,12 +438,36 @@ def _item(row: dict[str, Any], members: list[dict[str, Any]], sfr_titles: dict[s
         "sfr": [sfr_titles.get(link["id"], link["id"]) for link in row.get("sfr") or []],
         "basis": basis, "verdict": verdict, "origin": "ai" if from_ai else "tool", "tools": tools,
         "priority": int(row.get("priority") or 0), "dismissed_by": by, "disputed": False, "ai_opinion": "",
-        "also": [], "opposed": False, "decided": "",
+        "also": [], "opposed": False, "decided": "", "unbuilt": "",
         # each model's verdict, when more than one model judged this entry
         "models": [{"model": str(v.get("model") or ""), "verdict": str(v.get("verdict") or "")}
                    for v in ai.get("models") or []] if len(ai.get("models") or []) > 1 else [],
         "ai_opinion_lang": "",
     }
+
+
+def _mark_unbuilt(code: Any, items: list[dict[str, Any]], lang: str) -> int:
+    """Say, on each entry in a header no translation unit of the tree includes, that the tree does not build
+    it (aireview/facts.py).  Returns how many open risks that is.  Only headers are asked about, so a tree
+    with no entry in a header never reads the facts at all."""
+    if code is None:
+        return 0
+    # Imported here: aireview imports this package's planner.
+    from ..aireview.facts import inclusion_words
+
+    words: dict[str, str] = {}
+    count = 0
+    for item in items:
+        path = item["path"]
+        if path not in words:
+            words[path] = ""
+            if Path(path).suffix.lower() in HEADER_SUFFIXES and code.facts is not None:
+                inclusion = code.facts.inclusion(path)
+                if inclusion.get("state") == "unreferenced":
+                    words[path] = inclusion_words(inclusion, lang)
+        item["unbuilt"] = words[path]
+        count += bool(words[path]) and not item.get("dismissed_by")
+    return count
 
 
 def _model_views(ai: dict[str, Any], lang: str = "zh") -> str:
@@ -768,6 +800,8 @@ def to_markdown(result: dict[str, Any], name: str, *, source: str = "", at: str 
         if risk["reason"]:
             lines.append(t("- 原因（AI）：{text}" if risk["reason_from"] == "ai" else "- 原因（工具）：{text}",
                            text=marked(risk["reason"], risk.get("reason_lang", ""))))
+        if risk.get("unbuilt"):
+            lines.append(t("- 构建（程序）：{text}", text=risk["unbuilt"]))
         if risk["sfr"]:
             lines.append(t("- SESIP：{names}", names=join(lang, risk["sfr"])))
         if risk.get("opposed"):

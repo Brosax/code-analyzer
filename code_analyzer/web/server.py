@@ -43,6 +43,7 @@ from ..aireview import contracts
 from ..aireview import lenses as lens_mod
 from ..aireview import prompt as lens_prompt
 from ..aireview.code import CodeIndex
+from ..aireview.facts import describe as describe_facts
 from ..errors import UserError
 from ..evidence import overlays
 from ..evidence.analyze import carry_buildctx, ensure_index, evaluate, reindex
@@ -110,6 +111,7 @@ class App:
         self._deltas: dict[str, list[dict[str, Any]]] = {}
         self._conclusions: dict[tuple[str, str], tuple[tuple[int, int], dict[str, Any]]] = {}
         self._models: tuple[float, dict[str, Any]] | None = None
+        self._code: dict[str, tuple[str, CodeIndex]] = {}
         self.codec = _probed_codec(self.settings)
         self._lock = threading.Lock()
         self.sources = upload.sources_root(home())
@@ -447,6 +449,34 @@ class App:
             return 0
         return self.jobs.start(workspace.root.name, "translate", work)
 
+    def code(self, workspace: Workspace) -> CodeIndex | None:
+        """The function index of the evaluation's last tool run, with what the whole tree says about a unit
+        (aireview/facts.py); kept between requests, since those facts are megabytes to read."""
+        _, _, run_dir = conclusion.load_manifest(workspace)
+        if run_dir is None or not (run_dir / "inputs" / "source-inventory.json").is_file():
+            return None
+        with self._lock:
+            cached = self._code.get(workspace.root.name)
+        if cached is not None and cached[0] == run_dir.name:
+            return cached[1]
+        code = CodeIndex.for_run(workspace, run_dir)
+        with self._lock:
+            self._code[workspace.root.name] = (run_dir.name, code)
+        return code
+
+    def tree_facts(self, workspace: Workspace, entry: dict[str, Any]) -> dict[str, Any]:
+        """What the program read off the whole tree about the unit a list entry sits in; {} when unknown."""
+        try:
+            code = self.code(workspace)
+        except (OSError, ValueError, InterruptedError):
+            return {}
+        if code is None or code.facts is None:
+            return {}
+        _, start, end = relevance.pv_unit(code, entry)
+        focus = (int(entry["line_start"]), int(entry["line_end"]))
+        return code.facts.for_unit(str(entry["path"]), start, end, focus,
+                                   code.lines(str(entry["path"]), *focus).values())
+
     def conclusion(self, workspace: Workspace, lang: str = "zh") -> dict[str, Any]:
         """The one-page conclusion, rebuilt only when the ledger or the index changed."""
         key = (workspace.root.name, lang)
@@ -462,12 +492,12 @@ class App:
         manifest, inventory, run_dir = conclusion.load_manifest(workspace)
         if manifest is None or run_dir is None or not index_current(workspace.index_path):
             return {"ready": False}
-        code = CodeIndex.for_run(workspace, run_dir)
+        code = self.code(workspace) or CodeIndex.for_run(workspace, run_dir)
         functions = {path: [f.name for f in items] for path, items in code.by_path.items()}
         store = Store(workspace.index_path)
         try:
             result = conclusion.build(workspace, store, active.active_profile(workspace), functions=functions,
-                                      manifest=manifest, inventory=inventory, lang=lang)
+                                      manifest=manifest, inventory=inventory, lang=lang, code=code)
         finally:
             store.close()
         with self._lock:
@@ -749,7 +779,8 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             rows = [{k: m.get(k, "") for k in fields} for m in members]
             marked = {_int(m.get("line")) for m in members}
             source = _source(workspace, entry["path"], int(entry["line_start"]), 12, marked)
-            self._json(200, {"pv": entry, "members": rows, "source": source})
+            self._json(200, {"pv": entry, "members": rows, "source": source,
+                             "tree": describe_facts(app.tree_facts(workspace, entry), self._lang())})
 
         def get_coverage(self, evaluation: str, *, query: dict[str, str]) -> None:
             workspace = app.workspace(evaluation)

@@ -300,6 +300,8 @@ def test_an_ungraded_tidiness_hint_is_neither_verified_nor_a_risk(tmp_path: Path
     assert [(g["family"], g["count"]) for g in result["improve"]] == [("unknown", 1)]
 
     class Code:
+        facts = None
+
         def function_at(self, _path: str, _line: int) -> None:
             return None
 

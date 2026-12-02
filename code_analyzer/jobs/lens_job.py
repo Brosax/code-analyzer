@@ -55,6 +55,10 @@ from .engine import Attempt, Engine, Summary, Task
 
 WINDOW_MARGIN = 512
 LOCAL_MAX_TOKENS = {"verdict": 950, "findings": 1400}   # the local model does not think (reasoning none)
+# A model that reasons before it answers (inkling) can spend the whole cap thinking and answer nothing, or
+# half a JSON object -- seen at 950 tokens once the prompt carried project facts.  Such an answer is asked for
+# once more with this many times the cap, when that still fits the window.
+LENGTH_RETRY_FACTOR = 3
 REQUEST_TIMEOUT = 600
 # A gateway whose backend restarts refuses connections for some seconds; wait that out before giving up.
 RETRY_DELAYS = (5.0, 20.0, 60.0)
@@ -275,16 +279,15 @@ def _work(state: _Run, task: Task) -> Attempt:
     if tokens + state.max_tokens[lens.contract] + WINDOW_MARGIN > state.window:
         return Attempt("unscheduled", "the unit does not fit the model window (never cut to fit)",
                        data={"estimated_tokens": tokens})
-    answer, seconds, cached, first = _ask(state, request)
-    parsed, problem = _parse(state, lens.contract, answer.text)
+    answer, parsed, problem, seconds, cached, first = _answer(state, request, tokens)
     need = (parsed or {}).get("need") or []
     if parsed is not None and need:
-        extra = prompt.need_code(state.context.code, need)
+        extra = prompt.need_code(state.context.code, need, path=target.path)
         second = prompt.build(target, lens, state.context.code, state.context.profile, candidate=candidate,
                               allow_need=False, extra_code=extra)
-        if prompt.estimate_tokens(second) + state.max_tokens[lens.contract] + WINDOW_MARGIN <= state.window:
-            answer2, seconds2, cached2, _ = _ask(state, second)
-            parsed2, problem2 = _parse(state, lens.contract, answer2.text)
+        second_tokens = prompt.estimate_tokens(second)
+        if second_tokens + state.max_tokens[lens.contract] + WINDOW_MARGIN <= state.window:
+            answer2, parsed2, problem2, seconds2, cached2, _ = _answer(state, second, second_tokens)
             seconds += seconds2
             if parsed2 is not None:
                 answer, parsed, problem, cached, request = answer2, parsed2, problem2, cached and cached2, second
@@ -327,10 +330,27 @@ def _work(state: _Run, task: Task) -> Attempt:
     return Attempt(status, "", seconds, data, follow_ups)
 
 
-def _ask(state: _Run, request: prompt.Request) -> tuple[Reply, float, bool, str]:
+def _answer(state: _Run, request: prompt.Request, tokens: int
+            ) -> tuple[Reply, dict[str, Any] | None, str, float, bool, str]:
+    """Ask, parse, and ask once more with a larger cap when the answer was cut off before it could be read:
+    (reply, parsed or None, the problem, GPU seconds, from cache, the first prompt's sha)."""
+    answer, seconds, cached, first = _ask(state, request)
+    parsed, problem = _parse(state, request.contract, answer.text)
+    larger = state.max_tokens[request.contract] * LENGTH_RETRY_FACTOR
+    if parsed is None and answer.finish_reason == "length" and tokens + larger + WINDOW_MARGIN <= state.window:
+        again, more, cached, _ = _ask(state, request, max_tokens=larger)
+        seconds += more
+        parsed_again, problem_again = _parse(state, request.contract, again.text)
+        if parsed_again is not None or again.text.strip():
+            answer, parsed, problem = again, parsed_again, problem_again
+    return answer, parsed, problem, seconds, cached, first
+
+
+def _ask(state: _Run, request: prompt.Request, *, max_tokens: int = 0) -> tuple[Reply, float, bool, str]:
     """(reply, GPU seconds charged, from cache, prompt sha).  Preemption propagates to the engine."""
     fmt = contracts.response_format(request.contract, request.schema)
-    body = state.client.body(request.messages, max_tokens=state.max_tokens[request.contract], response_format=fmt)
+    max_tokens = max_tokens or state.max_tokens[request.contract]
+    body = state.client.body(request.messages, max_tokens=max_tokens, response_format=fmt)
     key = hashlib.sha256(json_bytes({"lens": request.lens.id, "lens_sha": request.lens.sha256,
                                      "endpoint": state.client.endpoint.describe(), "body": body})).hexdigest()
     path = state.context.workspace.root / "aireview" / "cache" / f"{key}.json"
@@ -339,9 +359,9 @@ def _ask(state: _Run, request: prompt.Request) -> tuple[Reply, float, bool, str]
         return Reply(stored["text"], "", [], "stop", stored.get("usage", {}), 200, None, 0.0,
                      stored["prompt_sha256"]), 0.0, True, stored["prompt_sha256"]
     reply = state.broker.chat(state.client, BACKGROUND, stop=state.stop, messages=request.messages,
-                              max_tokens=state.max_tokens[request.contract], response_format=fmt, timeout=REQUEST_TIMEOUT,
+                              max_tokens=max_tokens, response_format=fmt, timeout=REQUEST_TIMEOUT,
                               purpose=f"lens:{request.lens.id}")
-    if not reply.text.strip():
+    if not reply.text.strip() and reply.finish_reason != "length":
         # A backend that died mid-request answers 200 with nothing in it: a host failure, not the model's answer.
         raise ModelError("SERVER", "the model host returned an empty answer")
     if reply.finish_reason != "length":
