@@ -1021,17 +1021,29 @@ function drawConclusion() {
   const said = (text, lang) => (text && lang ? [text, ' ', h('span', { class: 'faint small' },
     t(lang === 'zh' ? '（中文原文）' : '（英文原文）'))] : text);
   const loc = (r) => h('span', null, h('code', null, `${r.path}:${r.line}`), r.function ? [' · ', h('code', null, `${r.function}()`)] : null);
-  const risk = (r) => h('div', { class: 'concl-item' },
+  const risk = (r) => h('div', { class: 'concl-item', id: `concl-${r.pv_id}` },
     h('div', null, h('span', { class: `pill lv-${r.level}` }, LEVEL_ZH[r.level] || r.level), h('b', null, r.title), ' ',
-      r.opposed ? h('span', { class: 'pill lv-unrated' }, t('模型结论相反 · 待人确认'))
+      r.opposed ? h('span', { class: 'pill lv-unrated' }, t(r.decided ? '模型结论相反 · 评估员已确认' : '模型结论相反 · 待人确认'))
         : r.disputed ? h('span', { class: 'pill lv-unrated' }, t('AI 认为不成立 · 待人确认')) : null,
       button(t('明细'), () => openPv(r.pv_id), 'btn small ghost')),
     h('div', { class: 'concl-kv' }, kv(t('位置'), loc(r)),
-      kv(t(r.reason_from === 'ai' ? '原因（AI）' : '原因（工具）'), said(r.reason, r.reason_lang)),
+      r.reason ? kv(t(r.reason_from === 'ai' ? '原因（AI）' : '原因（工具）'), said(r.reason, r.reason_lang)) : [],
       r.disputed && !r.opposed ? kv(t('AI 意见'), said(r.ai_opinion, r.ai_opinion_lang)) : [],
-      (r.models || []).length > 1 ? kv(t('各模型结论'), r.models.map((m) => `${m.model} ${VERDICT[m.verdict] || m.verdict}`).join(t('；'))) : [],
+      !r.opposed && (r.models || []).length > 1 ? kv(t('各模型结论'), r.models.map((m) => `${m.model} ${VERDICT[m.verdict] || m.verdict}`).join(t('；'))) : [],
       kv('SESIP', r.sfr.join(t('、'))), kv(t(r.fix_from === 'ai' ? '建议（AI）' : '建议（通用）'), said(r.fix, r.fix_lang)),
-      kv(t('依据'), r.basis)));
+      kv(t('依据'), r.basis)),
+    r.opposed ? modelEvidence(r, said) : null);
+  // Entries the models disagree on wait for the evaluator: say how many, and take the reader to each.
+  const pending = c.risks.filter((r) => r.opposed && !r.decided);
+  const goto = (r) => {
+    const at = c.risks.indexOf(r);
+    if (at >= show.risks) { show.risks = at + 1; drawConclusion(); }
+    const el = document.getElementById(`concl-${r.pv_id}`);
+    if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'start' }); el.focus?.(); }
+  };
+  const waiting = pending.length ? h('div', { class: 'error-box' },
+    h('p', null, t('{n} 条各模型结论相反，要由评估员判断。每个模型的判断、引用的代码和理由都列在该条目下。', { n: pending.length })),
+    h('div', { class: 'row center' }, pending.map((r) => button(`${r.pv_id} · ${r.path}:${r.line}`, () => goto(r), 'btn small')))) : null;
   const riskRows = c.risks.slice(0, show.risks).map(risk);
   const dismissed = c.dismissed.length ? h('div', { class: 'small muted' },
     t('另有 {n} 条工具告警被判为不成立（AI {ai}，人工 {person}），没有列在上面。', { n: c.dismissed.length, ai: n.dismissed_by_ai, person: n.dismissed_by_analyst }), ' ',
@@ -1064,7 +1076,7 @@ function drawConclusion() {
       stat(n.clear, t('未发现风险'), t('个文件')),
       stat(n.partial + n.tools_only + n.unchecked, t('没查完或没法查'), t('个文件')),
       stat(n.improve_kinds, t('可以优化'), t('类，共 {n} 处', { n: n.improve_items }))),
-    section(t('有风险'), [riskRows.length ? riskRows : h('p', { class: 'muted' }, t('没有达到清单阈值的风险。')),
+    section(t('有风险'), [waiting, riskRows.length ? riskRows : h('p', { class: 'muted' }, t('没有达到清单阈值的风险。')),
       more('risks', c.risks.length, 20), dismissed]),
     section(t('未发现风险'), [
       h('p', { class: 'small muted' }, t('只有工具分析过、AI 把每个函数都看过、并且没有任何未决问题的文件，才算“已查”。')),
@@ -1077,6 +1089,31 @@ function drawConclusion() {
       h('div', { class: 'row center' },
         h('a', { class: 'btn', href: withLang(ep('/conclusion.md')), download: `${S.id}-conclusion${LANG === 'zh' ? '' : `-${LANG}`}.md` }, t('导出结论')),
         button(t('查看全部明细'), () => setTab('list')))));
+}
+
+/** For an entry the models disagree on: what each model said and rested on, side by side, and -- until the
+ *  evaluator has decided -- the two answers the evaluator can give (saved as the entry's 处置). */
+function modelEvidence(r, said) {
+  const english = LANG === 'en' ? '' : 'en';     // the model's own rationale is in English
+  const view = (m) => h('div', { class: 'model-view' },
+    h('div', null, h('code', null, m.model || '?'), ' ', verdictChip(m.verdict),
+      m.confidence == null ? null : h('span', { class: 'muted small' }, t(' 置信度 {n}', { n: m.confidence })),
+      m.line ? h('span', { class: 'muted small' }, ' · ', t('决定行 {n}', { n: m.line })) : null),
+    m.quote ? h('code', { class: 'quote' }, m.quote) : null,
+    m.summary ? h('p', { class: 'prose' }, said(m.summary, m.summary_lang)) : null,
+    m.rationale ? h('details', null, h('summary', { class: 'small' }, t('完整理由')), h('p', { class: 'prose small' }, said(m.rationale, english))) : null,
+    m.exploit ? h('p', { class: 'prose small' }, h('span', { class: 'muted' }, t('可利用性：')), said(m.exploit, english)) : null,
+    h('div', { class: 'faint small' }, t('{lens} 透镜 · {job} · {at}', { lens: m.lens || '?', job: m.job || '?', at: fmtTime(m.at) })));
+  const note = h('input', { type: 'text', class: 'small', placeholder: t('备注（可选）'), 'aria-label': t('{pv} 备注', { pv: r.pv_id }) });
+  const decide = async (status) => {
+    if (await saveStatus(r.pv_id, status, note.value.trim())) loadConclusion();
+  };
+  return h('div', { class: 'model-evidence' },
+    h('p', { class: 'small muted' }, t(r.decided ? '各模型的证据（评估员已确认成立）：' : '各模型的证据：')),
+    h('div', { class: 'model-views' }, (r.models || []).map(view)),
+    r.decided ? null : h('div', { class: 'row center' }, h('span', { class: 'small' }, t('评估员判断：')), note,
+      button(t('确认成立'), () => decide('confirmed'), 'btn small primary'),
+      button(t('不成立'), () => decide('false_positive'), 'btn small')));
 }
 
 /** In English or Spanish: what the AI wrote in Chinese is translated by the local model, once, on request
@@ -1390,8 +1427,11 @@ function modelVerdicts(ai, goto) {
         h('td', null, h('code', null, v.model || '?')),
         h('td', null, verdictChip(v.verdict)),
         h('td', null, v.confidence == null ? '—' : String(v.confidence)),
-        h('td', null, v.decisive_line ? button(String(v.decisive_line), () => goto(Number(v.decisive_line)), 'btn small ghost') : '—'),
-        h('td', { class: 'prose' }, v.summary_zh || v.rationale || '—'),
+        h('td', null, v.decisive_line ? button(String(v.decisive_line), () => goto(Number(v.decisive_line)), 'btn small ghost') : '—',
+          v.evidence_quote ? h('code', { class: 'quote' }, v.evidence_quote) : null),
+        h('td', { class: 'prose' }, v.summary_zh || v.rationale || '—',
+          v.summary_zh && v.rationale ? h('details', null, h('summary', { class: 'small' }, t('完整理由')), h('p', { class: 'small' }, v.rationale)) : null,
+          v.exploit_note ? h('p', { class: 'small' }, h('span', { class: 'muted' }, t('可利用性：')), v.exploit_note) : null),
         h('td', { class: 'faint' }, `${v.job || ''} · ${fmtTime(v.at)}`))))));
 }
 

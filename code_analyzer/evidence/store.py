@@ -24,7 +24,9 @@ from .triage import Cluster
 
 # 4: an entry's AI opinion keeps each model's latest verdict (models / opposed / split); an older index is
 # rebuilt from the ledger, which brings back the verdicts the newest model had overwritten.
-SCHEMA_VERSION = 4
+# 5: each model's view keeps its evidence too (quoted line, exploit note, fix, level suggestion), so models
+# that disagree can be laid side by side for the person who decides.
+SCHEMA_VERSION = 5
 PAGE_SIZE = 20
 
 _FINDING_COLUMNS = (
@@ -340,7 +342,8 @@ POSITIVE_VERDICTS = ("CONFIRMED", "LIKELY")
 def _model_view(opinion: dict[str, Any]) -> dict[str, Any]:
     """What one model said about an entry, kept beside the entry's latest opinion."""
     return {key: opinion.get(key) for key in ("model", "verdict", "confidence", "rationale", "summary_zh",
-                                              "decisive_line", "lens", "job", "at")}
+                                              "decisive_line", "evidence_quote", "exploit_note", "fix_zh",
+                                              "level_suggestion", "lens", "lens_version", "job", "at")}
 
 
 def disagreement(views: list[dict[str, Any]]) -> dict[str, bool]:

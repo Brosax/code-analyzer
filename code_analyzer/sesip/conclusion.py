@@ -158,7 +158,7 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
     open_on: Counter[str] = Counter()                   # path -> open risks
     ai_ruled_out: Counter[str] = Counter()
     uncertain_on: Counter[str] = Counter()
-    opposed_n = split_n = 0
+    opposed_n = split_n = opposed_decided = 0
     for row in store.all_pvs():
         ai = row.get("ai") or {}
         verdict = str(ai.get("verdict") or "")
@@ -179,9 +179,19 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
         if row.get("status") in ("false_positive", "not_exploitable"):
             dismissed.append(_item(row, members, sfr_titles, bucket, words, by="analyst"))
         elif opposed:
+            # Every model's evidence goes on the row, none of them speaks for it: the person decides with
+            # the page's 处置 (a "confirmed" there settles it; "false positive" took the branch above).
             item = _item(row, members, sfr_titles, "unrated" if bucket == "low" else bucket, words)
-            item.update(disputed=True, opposed=True, basis=tr(lang, "各模型结论相反（{views}），保留待人确认",
-                                                views=_model_views(ai, lang)))
+            decided = row.get("status") == "confirmed"
+            opposed_decided += decided
+            tool_words = "" if row.get("origin") == "ai" else str((members[0] if members else {}).get("message") or "")
+            item.update(disputed=not decided, opposed=True, decided="confirmed" if decided else "",
+                        reason=tool_words[:900], reason_from="tool" if tool_words else "", reason_lang="",
+                        models=_model_evidence(ai, words),
+                        basis=tr(lang, "各模型结论相反（{views}），评估员已确认成立" if decided
+                                 else "各模型结论相反（{views}），保留待人确认", views=_model_views(ai, lang)))
+            if decided and row.get("note"):
+                item["basis"] += tr(lang, "；") + tr(lang, "评估员备注：{note}", note=str(row["note"])[:400])
             risks.append(item)
             open_on[str(row["path"])] += 1
         elif verdict == "FALSE_POSITIVE" and bucket == "high":
@@ -219,14 +229,17 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
     parts, other = _parts(workspace, reviews, functions, manifest, inventory, open_on, ai_ruled_out, ai_ran, lang)
     states = Counter(part["state"] for part in parts)
     notes = _notes(workspace, store, manifest, reviews, ai_ran, lang)
-    if opposed_n:
-        notes.append(tr(lang, "{n} 条清单条目各模型结论相反（有的确认成立、有的认为不成立），已留在“有风险”里待人确认。",
-                        n=opposed_n))
+    if opposed_n - opposed_decided:
+        notes.append(tr(lang, "{n} 条清单条目各模型结论相反（有的确认成立、有的认为不成立），已留在“有风险”里待人确认；"
+                              "每个模型的判断、引用的代码行和理由都写在该条目下。", n=opposed_n - opposed_decided))
+    if opposed_decided:
+        notes.append(tr(lang, "另有 {n} 条各模型结论相反的条目已由评估员确认成立。", n=opposed_decided))
     if split_n:
         notes.append(tr(lang, "另有 {n} 条各模型结论不同但不相反，按最近一次的结论处理；各模型的结论在清单明细里。",
                         n=split_n))
     counts = {"disputed": sum(1 for r in risks if r["disputed"]),
-              "models_opposed": opposed_n, "models_split": split_n,
+              "models_opposed": opposed_n, "models_opposed_pending": opposed_n - opposed_decided,
+              "models_split": split_n,
               "high": sum(1 for r in risks if r["level"] == "high"),
               "medium": sum(1 for r in risks if r["level"] == "medium"),
               "unrated": sum(1 for r in risks if r["level"] == "unrated"),
@@ -300,6 +313,8 @@ def _merge_same(risks: list[dict[str, Any]], lang: str) -> list[dict[str, Any]]:
     Then the AI's own findings on one line are one item whatever kind each was filed under: each lens names
     the line where the defect happens and files it in its own words ("crypto misuse", "authentication",
     "state machine" for one stubbed token check), so one defect came out as three rows."""
+    alone = [risk for risk in risks if risk.get("opposed")]   # models disagree: its evidence stays its own
+    risks = [risk for risk in risks if not risk.get("opposed")]
     groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for risk in risks:
         where = risk["function"] or str(risk["line"])     # at file scope only the same line is the same place
@@ -317,7 +332,7 @@ def _merge_same(risks: list[dict[str, Any]], lang: str) -> list[dict[str, Any]]:
             merged.append(folded[id(risk)])
         elif id(risk) not in gone:
             merged.append(risk)
-    return merged
+    return [*merged, *alone]
 
 
 def _fold(members: list[dict[str, Any]], lang: str, *, kinds: bool = False) -> dict[str, Any]:
@@ -415,7 +430,7 @@ def _item(row: dict[str, Any], members: list[dict[str, Any]], sfr_titles: dict[s
         "sfr": [sfr_titles.get(link["id"], link["id"]) for link in row.get("sfr") or []],
         "basis": basis, "verdict": verdict, "origin": "ai" if from_ai else "tool", "tools": tools,
         "priority": int(row.get("priority") or 0), "dismissed_by": by, "disputed": False, "ai_opinion": "",
-        "also": [], "opposed": False,
+        "also": [], "opposed": False, "decided": "",
         # each model's verdict, when more than one model judged this entry
         "models": [{"model": str(v.get("model") or ""), "verdict": str(v.get("verdict") or "")}
                    for v in ai.get("models") or []] if len(ai.get("models") or []) > 1 else [],
@@ -428,6 +443,22 @@ def _model_views(ai: dict[str, Any], lang: str = "zh") -> str:
     return join(lang, [tr(lang, "{model} {verdict}", model=v.get("model") or "?",
                           verdict=tr(lang, MODEL_VERDICT_ZH.get(str(v.get("verdict")), str(v.get("verdict")))))
                        for v in ai.get("models") or []])
+
+
+def _model_evidence(ai: dict[str, Any], words: _Words) -> list[dict[str, Any]]:
+    """Everything each model gave for its verdict, for the person who has to choose between them."""
+    out = []
+    for view in ai.get("models") or []:
+        summary, summary_lang = words.zh(view.get("summary_zh"))
+        out.append({"model": str(view.get("model") or ""), "verdict": str(view.get("verdict") or ""),
+                    "confidence": view.get("confidence"), "line": int(view.get("decisive_line") or 0),
+                    "quote": str(view.get("evidence_quote") or "")[:400],
+                    "summary": summary[:400], "summary_lang": summary_lang,
+                    "rationale": str(view.get("rationale") or "")[:2000],
+                    "exploit": str(view.get("exploit_note") or "")[:600],
+                    "lens": str(view.get("lens") or ""), "job": str(view.get("job") or ""),
+                    "at": str(view.get("at") or "")})
+    return out
 
 
 def _improve(store: Store, low: list[tuple[str, str]], lang: str = "zh") -> list[dict[str, Any]]:
@@ -685,6 +716,31 @@ LEVEL_ZH = {"high": "高", "medium": "中", "unrated": "待定级", "low": "低"
 STATE_ZH = {"clear": "已查", "partial": "部分检查", "tools_only": "仅工具", "unchecked": "未检查"}
 
 
+def _evidence_lines(risk: dict[str, Any], lang: str, t: Any, marked: Any) -> list[str]:
+    """Each model's verdict and what it rested on, one block per model, for an entry the models disagree on."""
+    english = "" if lang == "en" else "en"      # the model's rationale is in English
+    lines = [t("- 各模型证据（结论相反，评估员已确认成立）：" if risk.get("decided")
+               else "- 各模型证据（结论相反，待评估员判断）：")]
+    for view in risk.get("models") or []:
+        head = [t(MODEL_VERDICT_ZH.get(view["verdict"], view["verdict"]))]
+        if view.get("confidence") is not None:
+            head.append(t("置信度 {n}", n=view["confidence"]))
+        if view.get("line"):
+            head.append(t("决定行 {n}", n=view["line"]))
+        lines.append(t("  - **{model}**：{verdict}", model=view["model"] or "?", verdict=t("，").join(head)))
+        if view.get("quote"):
+            lines.append(t("    - 引用的代码：{text}", text="`" + view["quote"].replace("`", "'").replace("\n", " ") + "`"))
+        if view.get("summary"):
+            lines.append(t("    - 理由：{text}", text=marked(view["summary"], view.get("summary_lang", ""))))
+        if view.get("rationale"):
+            lines.append(t("    - 完整理由：{text}", text=marked(view["rationale"].replace("\n", " "), english)))
+        if view.get("exploit"):
+            lines.append(t("    - 可利用性：{text}", text=marked(view["exploit"].replace("\n", " "), english)))
+        lines.append(t("    - 来源：{lens} 透镜 · {job} · {at}", lens=view.get("lens") or "?", job=view.get("job") or "?",
+                       at=view.get("at") or "?"))
+    return lines
+
+
 def to_markdown(result: dict[str, Any], name: str, *, source: str = "", at: str = "", lang: str = "zh") -> str:
     """The conclusion as a document to hand on: the same three sections, nothing the page does not say."""
     def t(key: str, /, **values: Any) -> str:
@@ -708,12 +764,15 @@ def to_markdown(result: dict[str, Any], name: str, *, source: str = "", at: str 
         where = f"`{risk['path']}:{risk['line']}`" + (f" · `{risk['function']}()`" if risk["function"] else "")
         lines += [t("### {i}. [{level}] {title}（{pv}）", i=index, level=t(LEVEL_ZH.get(risk["level"], risk["level"])),
                     title=risk["title"], pv=risk["pv_id"]), "",
-                  t("- 位置：{where}", where=where),
-                  t("- 原因（AI）：{text}" if risk["reason_from"] == "ai" else "- 原因（工具）：{text}",
-                    text=marked(risk["reason"], risk.get("reason_lang", "")))]
+                  t("- 位置：{where}", where=where)]
+        if risk["reason"]:
+            lines.append(t("- 原因（AI）：{text}" if risk["reason_from"] == "ai" else "- 原因（工具）：{text}",
+                           text=marked(risk["reason"], risk.get("reason_lang", ""))))
         if risk["sfr"]:
             lines.append(t("- SESIP：{names}", names=join(lang, risk["sfr"])))
-        if risk["disputed"]:
+        if risk.get("opposed"):
+            lines += _evidence_lines(risk, lang, t, marked)
+        elif risk["disputed"]:
             lines.append(t("- AI 意见（认为不成立，待人确认）：{text}",
                            text=marked(risk["ai_opinion"], risk.get("ai_opinion_lang", ""))))
         if risk["fix"]:

@@ -553,7 +553,21 @@
   "各模型结论": "each model's verdict",
   "各模型结论相反：这一条要由评估员判断。": "The models disagree about this entry: the evaluator decides it.",
   "各模型结论不同；上面显示的是最近一次的结论。": "The models' verdicts differ; the one above is the latest.",
-  "置信度": "Confidence"
+  "置信度": "Confidence",
+  "{lens} 透镜 · {job} · {at}": "{lens} lens · {job} · {at}",
+  "{n} 条各模型结论相反，要由评估员判断。每个模型的判断、引用的代码和理由都列在该条目下。": {
+   "one": "The models disagree on 1 entry; the evaluator decides. Each model's verdict, the code it quoted and its reasoning are listed under the entry.",
+   "other": "The models disagree on {n} entries; the evaluator decides. Each model's verdict, the code it quoted and its reasoning are listed under each entry."
+  },
+  "不成立": "Not a defect",
+  "决定行 {n}": "decisive line {n}",
+  "可利用性：": "Exploitability: ",
+  "各模型的证据（评估员已确认成立）：": "Each model's evidence (the evaluator confirmed it):",
+  "各模型的证据：": "Each model's evidence:",
+  "完整理由": "Full reasoning",
+  "模型结论相反 · 评估员已确认": "Models disagree · confirmed by the evaluator",
+  "确认成立": "Confirm",
+  "评估员判断：": "Evaluator's decision:"
  },
  "es": {
   " + 低于阈值 ": " + bajo el umbral ",
@@ -1108,6 +1122,20 @@
   "各模型结论": "veredicto de cada modelo",
   "各模型结论相反：这一条要由评估员判断。": "Los modelos discrepan sobre esta entrada: la decide el evaluador.",
   "各模型结论不同；上面显示的是最近一次的结论。": "Los veredictos de los modelos difieren; el de arriba es el más reciente.",
-  "置信度": "Confianza"
+  "置信度": "Confianza",
+  "{lens} 透镜 · {job} · {at}": "lente {lens} · {job} · {at}",
+  "{n} 条各模型结论相反，要由评估员判断。每个模型的判断、引用的代码和理由都列在该条目下。": {
+   "one": "Los modelos discrepan en 1 entrada; la decide el evaluador. El veredicto de cada modelo, el código que citó y su razonamiento figuran bajo la entrada.",
+   "other": "Los modelos discrepan en {n} entradas; las decide el evaluador. El veredicto de cada modelo, el código que citó y su razonamiento figuran bajo cada entrada."
+  },
+  "不成立": "No es un defecto",
+  "决定行 {n}": "línea decisiva {n}",
+  "可利用性：": "Explotabilidad: ",
+  "各模型的证据（评估员已确认成立）：": "Evidencia de cada modelo (el evaluador la confirmó):",
+  "各模型的证据：": "Evidencia de cada modelo:",
+  "完整理由": "Razonamiento completo",
+  "模型结论相反 · 评估员已确认": "Los modelos discrepan · confirmada por el evaluador",
+  "确认成立": "Confirmar",
+  "评估员判断：": "Decisión del evaluador:"
  }
 }

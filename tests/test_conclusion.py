@@ -399,6 +399,7 @@ def test_a_full_review_left_waiting_is_told_apart_from_the_reviews_the_page_can_
 def _named(name: str, *replies: bytes) -> Any:
     """A fake client whose model is ``name``: a second reviewer of the same code."""
     from fake_transport import FakeTransport  # noqa: PLC0415
+
     from code_analyzer.model.client import Endpoint, ModelClient  # noqa: PLC0415
     from code_analyzer.model.egress import open_target  # noqa: PLC0415
     return ModelClient(Endpoint("http://127.0.0.1:11434/v1", name), transport=FakeTransport(*replies),
@@ -407,16 +408,23 @@ def _named(name: str, *replies: bytes) -> Any:
 
 def test_models_that_say_opposite_things_leave_the_entry_to_a_person(workspace: Workspace, model_on: None) -> None:
     from code_analyzer.evidence.analyze import reindex  # noqa: PLC0415
-    run(workspace, _named("model-a", reply(verdict("CONFIRMED", 6, BAD_LINE))), depth="quick", job_id="J1")
-    run(workspace, _named("model-b", reply(verdict("FALSE_POSITIVE", 6, BAD_LINE))), depth="quick", job_id="J2")
+    run(workspace, _named("model-a", reply(verdict("CONFIRMED", 6, BAD_LINE, exploit_note="reads past tmp"))),
+        depth="quick", job_id="J1")
+    run(workspace, _named("model-b", reply(verdict("FALSE_POSITIVE", 6, BAD_LINE,
+                                                   rationale="tmp has 5 elements here."))), depth="quick", job_id="J2")
     for _ in range(2):                    # as the job left it, and as a rebuild from the ledger replays it
         result = build(workspace)
         [risk] = result["risks"]
-        assert risk["opposed"] and risk["disputed"] and risk["ai_opinion"] == ""
+        assert risk["opposed"] and risk["disputed"] and not risk["decided"] and risk["ai_opinion"] == ""
         assert risk["basis"] == "各模型结论相反（model-a 确认成立、model-b 认为不成立），保留待人确认"
-        assert risk["models"] == [{"model": "model-a", "verdict": "CONFIRMED"},
-                                  {"model": "model-b", "verdict": "FALSE_POSITIVE"}]
-        assert result["counts"]["models_opposed"] == 1 and result["dismissed"] == []
+        # every model's evidence is on the row, and none of them speaks as the row's reason
+        assert [(m["model"], m["verdict"], m["line"], m["quote"], m["rationale"], m["exploit"], m["job"])
+                for m in risk["models"]] == [
+            ("model-a", "CONFIRMED", 6, BAD_LINE, "tmp has 4 elements; index 4 is one past the end.", "reads past tmp", "J1"),
+            ("model-b", "FALSE_POSITIVE", 6, BAD_LINE, "tmp has 5 elements here.", "", "J2")]
+        assert "tmp has 5 elements" not in risk["reason"] and "tmp has 4 elements" not in risk["reason"]
+        assert result["counts"]["models_opposed"] == 1 and result["counts"]["models_opposed_pending"] == 1
+        assert result["dismissed"] == []
         assert any(n.startswith("1 条清单条目各模型结论相反") for n in result["notes"])
         assert part(result, "a.c")["state"] == "risk"
         store = Store(workspace.index_path)
@@ -428,6 +436,55 @@ def test_models_that_say_opposite_things_leave_the_entry_to_a_person(workspace: 
         reindex(workspace)
     text = conclusion.to_markdown(build(workspace), "demo", lang="zh")
     assert "各模型结论相反（model-a 确认成立、model-b 认为不成立）" in text
+    assert "- 各模型证据（结论相反，待评估员判断）：" in text
+    assert "  - **model-a**：确认成立，置信度 0.9，决定行 6" in text
+    assert text.count(f"    - 引用的代码：`{BAD_LINE}`") == 2
+    assert "    - 完整理由：tmp has 5 elements here. （英文原文）" in text
+    assert "    - 可利用性：reads past tmp （英文原文）" in text
+    assert "AI 意见（认为不成立" not in text                 # no empty single-opinion line for such a row
+    english = conclusion.to_markdown(build(workspace), "demo", lang="en")
+    assert "    - Full reasoning: tmp has 5 elements here." in english and "(English original)" not in english
+
+
+def test_the_evaluator_decides_an_entry_the_models_disagree_on(workspace: Workspace, model_on: None) -> None:
+    from code_analyzer.evidence import overlays  # noqa: PLC0415
+    from code_analyzer.evidence.analyze import reindex  # noqa: PLC0415
+    from code_analyzer.export.listing import export  # noqa: PLC0415
+    run(workspace, _named("model-a", reply(verdict("CONFIRMED", 6, BAD_LINE))), depth="quick", job_id="J1")
+    run(workspace, _named("model-b", reply(verdict("FALSE_POSITIVE", 6, BAD_LINE))), depth="quick", job_id="J2")
+    internal = export(workspace, "internal", ["csv"])
+    csv_text = (workspace.root / "exports" / internal["id"] / "pv-list.csv").read_text(encoding="utf-8")
+    assert "model-a: CONFIRMED; model-b: FALSE_POSITIVE (models disagree - analyst decides)" in csv_text
+    assert f"[model-b] FALSE_POSITIVE, confidence 0.9, line 6 `{BAD_LINE}`" in csv_text
+    shared = export(workspace, "shareable", ["csv"])
+    shared_text = (workspace.root / "exports" / shared["id"] / "pv-list.csv").read_text(encoding="utf-8")
+    assert "models disagree" in shared_text and BAD_LINE not in shared_text   # the quote is source text
+
+    store = Store(workspace.index_path)
+    try:
+        overlays.set_status(workspace, store, "PV-0001", "confirmed", "checked by hand", by="analyst")
+    finally:
+        store.close()
+    for _ in range(2):                    # as decided, and after a rebuild replays the decision
+        result = build(workspace)
+        [risk] = result["risks"]
+        assert risk["opposed"] and risk["decided"] == "confirmed" and not risk["disputed"]
+        assert risk["basis"] == ("各模型结论相反（model-a 确认成立、model-b 认为不成立），评估员已确认成立；"
+                                 "评估员备注：checked by hand")
+        assert len(risk["models"]) == 2
+        assert result["counts"]["models_opposed_pending"] == 0 and result["counts"]["disputed"] == 0
+        assert "另有 1 条各模型结论相反的条目已由评估员确认成立。" in result["notes"]
+        assert not any("待人确认" in n for n in result["notes"])
+        reindex(workspace)
+    assert "- 各模型证据（结论相反，评估员已确认成立）：" in conclusion.to_markdown(build(workspace), "demo")
+
+    store = Store(workspace.index_path)
+    try:
+        overlays.set_status(workspace, store, "PV-0001", "false_positive", "", by="analyst")
+    finally:
+        store.close()
+    result = build(workspace)
+    assert result["risks"] == [] and [d["dismissed_by"] for d in result["dismissed"]] == ["analyst"]
 
 
 def test_a_model_answering_again_replaces_only_its_own_verdict(workspace: Workspace, model_on: None) -> None:
@@ -467,6 +524,20 @@ def test_the_ais_findings_on_one_line_are_one_row_whatever_kind_each_was_filed_u
     assert one["level"] == "high"                         # the highest level any of the three had
     assert {a["pv_id"] for a in one["also"]} | {one["pv_id"]} == {"PV-0001", "PV-0002", "PV-0003"}
     assert "同一行另有 2 条 AI 发现，归类不同" in one["basis"]
+
+    # one the models disagree on keeps its own row, with every model's evidence: folding it into another
+    # would leave the evaluator nothing to decide on
+    views = [{"model": "model-a", "verdict": "CONFIRMED", "evidence_quote": "return 0;"},
+             {"model": "model-b", "verdict": "FALSE_POSITIVE", "evidence_quote": "return 0;"}]
+    disputed = {**found("PV-0005", "logic", 2), "origin": "tool", "tools": ["cppcheck"],
+                "ai": {"verdict": "FALSE_POSITIVE", "models": views, "opposed": True, "split": True}}
+    result = conclusion.build(ws, _Rows([*rows, disputed]), active.active_profile(ws),  # type: ignore[arg-type]
+                              functions={"a.c": ["check", "other"]}, manifest={"tools": {}},
+                              inventory=[{"path": "a.c", "is_header": False}])
+    alone = [r for r in result["risks"] if r["pv_id"] == "PV-0005"]
+    assert len(alone) == 1 and alone[0]["opposed"] and alone[0]["also"] == []
+    assert [m["quote"] for m in alone[0]["models"]] == ["return 0;", "return 0;"]
+    assert all(a["pv_id"] != "PV-0005" for r in result["risks"] for a in r["also"])
 
 
 def test_a_later_failure_keeps_the_answer_and_a_lost_second_look_is_told_as_such(tmp_path: Path) -> None:

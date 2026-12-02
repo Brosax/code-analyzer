@@ -7,8 +7,8 @@ priority.  Entries an analyst dispositioned as false positive or not
 exploitable move to the "Dispositioned" sheet with their notes; nothing is
 dropped.
 
-``shareable`` withholds what could carry source text (AI rationale, evidence
-quotes, exploit notes -- none exist before AI review) and every export is
+``shareable`` withholds what could carry source text (AI rationale with its
+evidence quotes, exploit notes -- none exist before AI review) and every export is
 checked for leaks: no absolute local path, no home directory, no scanned-tree
 root may appear in any file, including inside the xlsx XML.  A shareable
 export that fails the check is not written.
@@ -125,7 +125,7 @@ def _line(entry: dict[str, Any], members: list[dict[str, Any]], profile: str, va
         "Location": f"{entry['path']}:{line}", "Function": entry.get("function", ""),
         "Level (§7.4.1)": entry["level"], "Level Basis": entry["level_basis"], "Category (§7.4.2)": "",
         "CWE": ", ".join(f"CWE-{c}" if c.isdigit() else c for c in cwes), "Engines": ", ".join(entry.get("tools", [])),
-        "AI Opinion": "", "AI Level Suggestion": "", "AI Rationale": "", "Exploit Note": "",
+        **_ai_columns(entry.get("ai") or {}),
         "Analyst Status": entry["status"], "Analyst Note": entry.get("note", ""), "Priority": int(entry["priority"]),
         "Proposed Level": entry.get("proposed_level", ""), "Profile": profile,
     }
@@ -133,6 +133,26 @@ def _line(entry: dict[str, Any], members: list[dict[str, Any]], profile: str, va
         for column in WITHHELD_IN_SHAREABLE:
             values[column] = "withheld" if values[column] else ""
     return [values[column] for column in COLUMNS]
+
+
+def _ai_columns(ai: dict[str, Any]) -> dict[str, str]:
+    """The AI's opinion on an entry.  When several models judged it, each one's verdict and what it rested on
+    (the line it quoted, its rationale): models that disagree are left to the analyst, who needs all of it."""
+    views = ai.get("models") or []
+    if len(views) < 2:
+        quote = str(ai.get("evidence_quote") or "")
+        return {"AI Opinion": str(ai.get("verdict") or ""), "AI Level Suggestion": str(ai.get("level_suggestion") or ""),
+                "AI Rationale": (f"line {ai.get('decisive_line')} `{quote}`: " if quote else "") + str(ai.get("rationale") or ""),
+                "Exploit Note": str(ai.get("exploit_note") or "")}
+    opinion = "; ".join(f"{v.get('model') or '?'}: {v.get('verdict') or '?'}" for v in views)
+    if ai.get("opposed"):
+        opinion += " (models disagree - analyst decides)"
+    rationale = "\n".join(f"[{v.get('model') or '?'}] {v.get('verdict') or '?'}, confidence {v.get('confidence')}, "
+                          f"line {v.get('decisive_line')} `{v.get('evidence_quote') or ''}`: {v.get('rationale') or ''}"
+                          for v in views)
+    exploit = "\n".join(f"[{v.get('model') or '?'}] {v['exploit_note']}" for v in views if v.get("exploit_note"))
+    return {"AI Opinion": opinion, "AI Level Suggestion": str(ai.get("level_suggestion") or ""),
+            "AI Rationale": rationale, "Exploit Note": exploit}
 
 
 def _markdown(listed: list[list[Any]], disposed: list[list[Any]], triage: dict[str, int], profile: Any) -> str:
