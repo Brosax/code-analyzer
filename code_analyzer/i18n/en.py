@@ -219,6 +219,8 @@ EN: dict[str, Any] = {
     "{n} 条清单条目各模型结论相反（有的确认成立、有的认为不成立），已留在“有风险”里待人确认。": {"one": "1 listed entry has models that disagree (one confirms it, another rules it out); it stays under \"Risks\" for a person to decide.", "other": "{n} listed entries have models that disagree (one confirms, another rules out); they stay under \"Risks\" for a person to decide."},
     "另有 {n} 条各模型结论不同但不相反，按最近一次的结论处理；各模型的结论在清单明细里。": {"one": "1 more entry has differing but not opposite verdicts; the latest one is used, and each model's verdict is in the list's detail view.", "other": "{n} more entries have differing but not opposite verdicts; the latest one is used, and each model's verdict is in the list's detail view."},
     "同一行另有 {n} 条 AI 发现，归类不同（{titles}）": {"one": "1 more AI finding on this line, filed under another kind ({titles})", "other": "{n} more AI findings on this line, filed under other kinds ({titles})"},
+    "AI 提出的 {n} 个疑点没来得及做第二次复核（{why}），所以没有进入清单；它们来自 {models}，第二次复核只在提出疑点的那次审查里做，现在不能从页面补做。": {"one": "1 doubt the AI raised did not get its second look ({why}), so it is not on the list; it came from {models}, and a second look is only made in the review that raised the doubt, so it cannot be made up from the page now.", "other": "{n} doubts the AI raised did not get their second look ({why}), so they are not on the list; they came from {models}, and a second look is only made in the review that raised the doubt, so they cannot be made up from the page now."},
+    "模型主机连续出错，任务中途停止": "the model host kept failing and the job stopped partway",
     "时间额度用完": "time budget used up",
     "函数太长，超出模型窗口": "function too long for the model's window",
     "原因未记录": "no reason recorded",

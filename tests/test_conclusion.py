@@ -467,3 +467,31 @@ def test_the_ais_findings_on_one_line_are_one_row_whatever_kind_each_was_filed_u
     assert one["level"] == "high"                         # the highest level any of the three had
     assert {a["pv_id"] for a in one["also"]} | {one["pv_id"]} == {"PV-0001", "PV-0002", "PV-0003"}
     assert "同一行另有 2 条 AI 发现，归类不同" in one["basis"]
+
+
+def test_a_later_failure_keeps_the_answer_and_a_lost_second_look_is_told_as_such(tmp_path: Path) -> None:
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "a.c").write_text("int f(void) { return 0; }\n", encoding="utf-8")
+    ws = Workspace.create_at(tmp_path / "eval", source)
+    active.select_builtin(ws, "generic-sesip")
+    ws.ledger.append("review_started", job="J1", depth="full")
+    ws.ledger.append("review_started", job="J2", depth="full")
+    look = {"tier": "T2", "lens": "memory", "path": "a.c", "line_start": 1, "line_end": 1, "key": "a.c::f",
+            "function": "f"}
+    broke = "model host unreachable (SERVER); circuit breaker after 3 consecutive failures"
+    ws.ledger.append("ai_review", job="J1", review_key="k1", status="done", model="model-a", **look)
+    # another model fails the same look later: the answer still stands
+    ws.ledger.append("ai_review", job="J2", review_key="k1", status="failed", model="model-b", **look)
+    # model-b's own finding never got its second look before the host went away
+    ws.ledger.append("ai_review", job="J2", review_key="V:AF-1", status="unscheduled", reason=broke,
+                     model="model-b", **{**look, "tier": "V", "lens": "verify", "key": "AF-1"})
+    manifest = {"tools": {"cppcheck": {"status": "completed", "units": [
+        {"status": "completed", "valid_report": True, "input_files": ["a.c"]}]}}}
+    result = conclusion.build(ws, _Rows([]), active.active_profile(ws), functions={"a.c": ["f"]},  # type: ignore[arg-type]
+                              manifest=manifest, inventory=[{"path": "a.c", "is_header": False}])
+    notes = result["notes"]
+    assert "AI 完成 1 次审查。" in notes                                   # no "discarded", no "not scheduled"
+    assert not any(n.startswith("全面审查") for n in notes)                 # a second look is not the full review's
+    assert ("AI 提出的 1 个疑点没来得及做第二次复核（模型主机连续出错，任务中途停止），所以没有进入清单；它们来自 model-b，"
+            "第二次复核只在提出疑点的那次审查里做，现在不能从页面补做。") in notes

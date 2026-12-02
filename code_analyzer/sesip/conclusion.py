@@ -455,13 +455,15 @@ def _custom(record: dict[str, Any]) -> bool:
 
 
 def _latest(reviews: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """The record that stands for each (unit, lens) look: a real answer beats an earlier 'unscheduled', and of
-    two 'unscheduled' the later one stands, so the job that last left it waiting is the one named."""
-    answered = ("done", "cached", "failed")
+    """The record that stands for each (unit, lens) look.  An answer beats a failed attempt, which beats
+    'unscheduled', whatever the order; of two of the same standing the later one does, so the job that last
+    left a look waiting is the one named.  A failure after an answer (another model, the host gone) adds
+    nothing to the answer and must not take its place."""
+    rank = {"done": 2, "cached": 2, "failed": 1}
     latest: dict[str, dict[str, Any]] = {}
     for record in reviews:
         key = str(record.get("review_key") or record.get("seq"))
-        if record.get("status") in answered or key not in latest or latest[key].get("status") not in answered:
+        if key not in latest or rank.get(str(record.get("status")), 0) >= rank.get(str(latest[key].get("status")), 0):
             latest[key] = record
     return latest
 
@@ -609,6 +611,10 @@ def _notes(workspace: Workspace, store: Store, manifest: dict[str, Any] | None, 
         # from the page will ever plan, so it is counted apart: more GPU time on the page does not reach it.
         depth = {str(r.get("job")): str(r.get("depth") or "") for r in workspace.ledger.of("review_started")}
         unscheduled = [r for r in latest if r.get("status") == "unscheduled"]
+        # A second look at the AI's own finding exists only inside the run that raised it: no plan schedules
+        # it again, so it is neither "not scheduled yet" nor "left by the full review".
+        second = [r for r in unscheduled if r.get("tier") == "V"]
+        unscheduled = [r for r in unscheduled if r.get("tier") != "V"]
         waiting = Counter(str(r.get("reason") or "") for r in unscheduled if depth.get(str(r.get("job"))) != "full")
         full_left = Counter(str(r.get("reason") or "") for r in unscheduled if depth.get(str(r.get("job"))) == "full")
         parts = [tr(lang, "AI 完成 {n} 次审查", n=done)]
@@ -626,10 +632,18 @@ def _notes(workspace: Workspace, store: Store, manifest: dict[str, Any] | None, 
             reason, _ = full_left.most_common(1)[0]
             notes.append(tr(lang, "全面审查（每个函数都读）还有 {n} 次没有做（{why}）；普通审查不包含这部分，"
                                   "要在“开始 AI 审查”里选“全面审查”深度接着做。", n=sum(full_left.values()), why=_reason_text(reason, lang)))
+        if second:
+            reason, _ = Counter(str(r.get("reason") or "") for r in second).most_common(1)[0]
+            notes.append(tr(lang, "AI 提出的 {n} 个疑点没来得及做第二次复核（{why}），所以没有进入清单；它们来自 {models}，"
+                                  "第二次复核只在提出疑点的那次审查里做，现在不能从页面补做。", n=len(second),
+                            why=_reason_text(reason, lang),
+                            models=join(lang, sorted({str(r.get("model") or "?") for r in second}))))
     return notes
 
 
 def _reason_text(reason: str, lang: str = "zh") -> str:
+    if "circuit breaker" in reason.lower() or "unreachable" in reason.lower():
+        return tr(lang, "模型主机连续出错，任务中途停止")
     if "budget" in reason.lower():
         return tr(lang, "时间额度用完")
     if "window" in reason.lower():

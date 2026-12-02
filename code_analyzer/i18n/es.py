@@ -225,6 +225,8 @@ ES: dict[str, Any] = {
     "{n} 条清单条目各模型结论相反（有的确认成立、有的认为不成立），已留在“有风险”里待人确认。": {"one": "1 entrada de la lista tiene modelos que discrepan (uno la confirma, otro la descarta); queda en «Riesgos» para que la decida una persona.", "other": "{n} entradas de la lista tienen modelos que discrepan (uno confirma, otro descarta); quedan en «Riesgos» para que las decida una persona."},
     "另有 {n} 条各模型结论不同但不相反，按最近一次的结论处理；各模型的结论在清单明细里。": {"one": "Otra entrada tiene veredictos distintos pero no opuestos; se usa el más reciente y el de cada modelo está en el detalle de la lista.", "other": "Otras {n} entradas tienen veredictos distintos pero no opuestos; se usa el más reciente y el de cada modelo está en el detalle de la lista."},
     "同一行另有 {n} 条 AI 发现，归类不同（{titles}）": {"one": "otro hallazgo de la IA en esta línea, de otro tipo ({titles})", "other": "otros {n} hallazgos de la IA en esta línea, de otros tipos ({titles})"},
+    "AI 提出的 {n} 个疑点没来得及做第二次复核（{why}），所以没有进入清单；它们来自 {models}，第二次复核只在提出疑点的那次审查里做，现在不能从页面补做。": {"one": "1 duda planteada por la IA no tuvo su segunda revisión ({why}), así que no está en la lista; vino de {models}, y la segunda revisión solo se hace en la revisión que planteó la duda, así que ahora no puede hacerse desde la página.", "other": "{n} dudas planteadas por la IA no tuvieron su segunda revisión ({why}), así que no están en la lista; vinieron de {models}, y la segunda revisión solo se hace en la revisión que planteó la duda, así que ahora no pueden hacerse desde la página."},
+    "模型主机连续出错，任务中途停止": "el servidor del modelo falló repetidamente y la tarea se detuvo a medias",
     "时间额度用完": "se agotó el tiempo asignado",
     "函数太长，超出模型窗口": "función demasiado larga para la ventana del modelo",
     "原因未记录": "motivo no registrado",
