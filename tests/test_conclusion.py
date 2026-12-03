@@ -465,6 +465,81 @@ def test_a_false_positive_that_argues_against_itself_stays_a_risk(tmp_path: Path
     assert "the AI review ruled it out, but its own reasoning says the defect is there" in english["risks"][0]["basis"]
 
 
+class _RowsWith(_Rows):
+    """_Rows with each cluster's own members."""
+
+    def __init__(self, rows: list[dict[str, Any]], members: dict[str, list[dict[str, Any]]]) -> None:
+        super().__init__(rows)
+        self.members = members
+
+    def cluster_members(self, cluster: str) -> list[dict[str, Any]]:
+        return self.members.get(cluster, [{"message": "tool message"}])
+
+
+def test_an_ai_finding_says_what_it_rests_on_and_where_its_level_came_from(tmp_path: Path) -> None:
+    """fw-sample mod_01 op_a: the AI's own leak finding (PV-0278) said only "AI 发现，第二次独立复核确认" and stood
+    unrated, beside splint's report of the same leak that the AI had ruled out (PV-0046)."""
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "mod_01.c").write_text("void op_a(void) { }\n", encoding="utf-8")
+    ws = Workspace.create_at(tmp_path / "eval", source)
+    active.select_builtin(ws, "generic-sesip")
+    base = {"partition": "unmapped", "path": "src/mod_01.c", "function": "op_a", "line_end": 13,
+            "family": "resource-leak", "status": "open", "sfr": [], "priority": 5, "level_basis": "unmapped",
+            "level": "unmapped"}
+    rows = [
+        {**base, "pv_id": "PV-0278", "line_start": 8, "origin": "ai", "tools": ["ai"], "cluster_id": "KA",
+         "proposed_level": "warning", "proposed_source": "category", "ai": None},
+        {**base, "pv_id": "PV-0046", "line_start": 13, "origin": "tool", "tools": ["splint"], "cluster_id": "KS",
+         "proposed_level": "warning", "ai": {"verdict": "FALSE_POSITIVE", "fix_zh": "无需修改",
+                                             "summary_zh": "调用方负责释放。", "rationale": "The caller frees it."}},
+        {**base, "pv_id": "PV-0300", "line_start": 30, "function": "op_b", "family": "null-dereference",
+         "origin": "ai", "tools": ["ai"], "cluster_id": "KB", "proposed_level": "error", "proposed_source": "tools",
+         "ai": None},
+    ]
+    members = {"KA": [{"lens": "error-path", "line": "8", "evidence_quote": "data = (wchar_t *)malloc(100*sizeof(wchar_t));",
+                       "verdict": "CONFIRMED", "message": "data is never freed"}],
+               "KB": [{"lens": "memory", "line": "30", "evidence_quote": "", "verdict": "LIKELY", "message": "x"}]}
+    result = conclusion.build(ws, _RowsWith(rows, members), active.active_profile(ws),  # type: ignore[arg-type]
+                              functions={"src/mod_01.c": ["op_a", "op_b"]}, manifest={"tools": {}},
+                              inventory=[{"path": "src/mod_01.c", "is_header": False}])
+    risks = {risk["pv_id"]: risk for risk in result["risks"]}
+    assert risks["PV-0278"]["level"] == "medium"                     # was "unrated": no rule, no AI level
+    assert risks["PV-0278"]["basis"].startswith(
+        "AI 发现（error-path，第 8 行：`data = (wchar_t *)malloc(100*sizeof(wchar_t));`），第二次独立复核确认成立；"
+        "建议等级：警告（按缺陷类别）；同一函数的同类工具告警：PV-0046（AI 判为不成立）")
+    assert risks["PV-0300"]["level"] == "high"
+    assert risks["PV-0300"]["basis"] == ("AI 发现（memory，第 30 行：-），第二次独立复核认为很可能成立；"
+                                         "建议等级：错误（跟随本评估同类工具告警的等级）")
+    english = conclusion.build(ws, _RowsWith(rows, members), active.active_profile(ws),  # type: ignore[arg-type]
+                               functions={"src/mod_01.c": ["op_a", "op_b"]}, manifest={"tools": {}},
+                               inventory=[{"path": "src/mod_01.c", "is_header": False}], lang="en")
+    assert "proposed level: error (as the tools' entries of the same kind in this evaluation)" in {
+        r["pv_id"]: r for r in english["risks"]}["PV-0300"]["basis"]
+
+
+def test_what_argues_against_itself_is_not_counted_as_waiting_for_a_second_look(tmp_path: Path) -> None:
+    """H7P after deploying 45b7afe: the note said 13 entries were dismissed waiting for a second look, but 3 of
+    them argued against themselves and stood under risks -- 10 were waiting."""
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "a.c").write_text("void f(void) { }\n", encoding="utf-8")
+    ws = Workspace.create_at(tmp_path / "eval", source)
+    active.select_builtin(ws, "generic-sesip")
+    base = {"partition": "unmapped", "path": "a.c", "line_end": 5, "family": "randomness", "status": "open",
+            "sfr": [], "priority": 5, "level_basis": "unmapped", "level": "unmapped", "proposed_level": "warning",
+            "origin": "tool", "tools": ["cppcheck"]}
+    fp = {"verdict": "FALSE_POSITIVE", "summary_zh": "只用于测试。", "rationale": "Test only."}
+    rows = [{**base, "pv_id": "PV-0001", "line_start": 1, "function": "f", "cluster_id": "K1", "ai": {**fp, "fix_zh": "无需修改"}},
+            {**base, "pv_id": "PV-0002", "line_start": 3, "function": "g", "cluster_id": "K2",
+             "ai": {**fp, "fix_zh": "改用硬件随机数发生器。"}}]
+    result = conclusion.build(ws, _Rows(rows), active.active_profile(ws), functions={"a.c": ["f", "g"]},  # type: ignore[arg-type]
+                              manifest={"tools": {}}, inventory=[{"path": "a.c", "is_header": False}])
+    assert [d["pv_id"] for d in result["dismissed"]] == ["PV-0001"] and [r["pv_id"] for r in result["risks"]] == ["PV-0002"]
+    assert result["counts"]["recheck_pending"] == 1
+    assert any(n.startswith("1 条“不成立”还没有二次复核") for n in result["notes"])
+
+
 def test_a_full_review_reads_a_function_even_where_a_tool_alarmed(workspace: Workspace) -> None:
     """a.c::copy carries a tool alarm in a memory family; the normal plan leaves the memory lens to T1,
     the full plan still reads it -- the look that finds what the alarm was not about."""

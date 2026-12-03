@@ -170,6 +170,31 @@ source = {doc = "tp", page = "26-27", quote = ""}
 
 # GCC calls every analyzer result a "warning".  That is the compiler's word for "not an error", not the
 # test plan's level: it must not be graded by the name alone, so this rule comes before the exact ones.
+# An AI finding (tool "ai": a lens found it, a second look confirmed it) has no native level, so the test plan
+# cannot name one.  These rules only propose a level by the kind of defect -- the entry stays unmapped until
+# an evaluator accepts it.  Where tools in the same evaluation report the same kind with a provable level,
+# the AI finding is proposed that level instead (sesip/pv.py).  Uninitialised reads and NULL dereferences
+# are "error" as cppcheck's own level for them is.
+[[grading_rule]]
+match = {tool = "ai", family = ["buffer", "out-of-bounds", "unsafe-copy", "use-after-free", "double-free", "lifetime", "null-dereference", "uninitialized", "authentication", "authorization", "crypto-misuse", "key-management", "secure-boot", "firmware-update", "debug-access", "debug-backdoor", "trust-boundary", "hardcoded-secret"]}
+level = "error"
+basis = "proposed"
+
+[[grading_rule]]
+match = {tool = "ai", family = ["resource-leak", "integer-overflow", "sign-conversion", "format", "input-validation", "protocol-parsing", "race", "toctou", "isr-safety", "dma", "mmio", "residual-data", "info-leak", "randomness", "fault-injection", "error-path", "unchecked-return", "state-machine", "undefined-behavior", "inverted-condition", "stack-usage", "atomicity", "rtos-sync", "watchdog", "timeout", "reset-behavior", "handle-misuse", "division-by-zero"]}
+level = "warning"
+basis = "proposed"
+
+[[grading_rule]]
+match = {tool = "ai", family = ["dead-code", "unreachable-branch", "volatile-misuse", "other", "unknown"]}
+level = "style"
+basis = "proposed"
+
+[[grading_rule]]
+match = {tool = "ai"}
+level = "warning"
+basis = "proposed"
+
 [[grading_rule]]
 match = {tool = "gcc"}
 level = "warning"

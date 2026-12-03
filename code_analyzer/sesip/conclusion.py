@@ -140,6 +140,8 @@ MODEL_VERDICT_ZH = {"CONFIRMED": "确认成立", "LIKELY": "认为很可能成�
 _VERDICT_ORDER = {"CONFIRMED": 0, "LIKELY": 1, "": 2, "UNCERTAIN": 3, "FALSE_POSITIVE": 4}
 _BUCKET_ORDER = {"high": 0, "medium": 1, "unrated": 2}
 MAX_WALK = 50_000
+# A profile level's name on the page (the built-in profiles' ids).
+PROFILE_LEVEL_ZH = {"error": "错误", "warning": "警告", "style": "风格", "information": "信息"}
 HEADER_SUFFIXES = {".h", ".hh", ".hpp", ".hxx", ".h++"}
 
 
@@ -179,8 +181,10 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
     ai_ruled_out: Counter[str] = Counter()
     uncertain_on: Counter[str] = Counter()
     opposed_n = split_n = opposed_decided = 0
-    recheck_agreed = recheck_changed = recheck_pending = 0
-    for row in store.all_pvs():
+    recheck_agreed = recheck_changed = 0
+    rows = store.all_pvs()
+    kin = _kin(rows)
+    for row in rows:
         ai = row.get("ai") or {}
         verdict = str(ai.get("verdict") or "")
         members = store.cluster_members(str(row.get("cluster_id") or ""))
@@ -231,13 +235,12 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
             risks.append(item)
             open_on[str(row["path"])] += 1
         elif verdict == "FALSE_POSITIVE":
-            item = _item(row, members, sfr_titles, bucket, words, by="ai")
+            item = _item(row, members, sfr_titles, bucket, words, by="ai", kin=kin)
             if bucket != "low" and item["rechecked"] == "agreed":
                 recheck_agreed += 1
                 item["basis"] = tr(lang, "{tools} 报出，AI 两次复核都认为不成立（第二次先写分析再判断）",
                                    tools=join(lang, item["tools"]) or tr(lang, "工具"))
             elif bucket != "low" and row.get("status") not in ("false_positive", "not_exploitable"):
-                recheck_pending += 1
                 item["rechecked"] = "pending"
                 item["basis"] += tr(lang, "；") + tr(lang, "还没有二次复核")
             if bucket != "low":
@@ -252,7 +255,7 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
         elif bucket == "low":
             low.append((str(row.get("family") or ""), str(row["path"])))
         else:
-            item = _item(row, members, sfr_titles, bucket, words)
+            item = _item(row, members, sfr_titles, bucket, words, kin=kin)
             if item["rechecked"] == "changed":
                 # first FALSE_POSITIVE, then another answer on the second look: the latest speaks, both are shown
                 item["basis"] += tr(lang, "；") + tr(lang, "第一次复核认为不成立，二次复核{verdict}，留给评估员",
@@ -270,6 +273,8 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
     # What the fold did not take in and argues against itself stays a risk, for a person to settle.
     self_contradicted = [item for item in dismissed if item.get("contradiction")]
     dismissed = [item for item in dismissed if not item.get("contradiction")]
+    # Counted after both: only what is still dismissed on one answer is waiting for its second look.
+    recheck_pending = sum(1 for item in dismissed if item.get("rechecked") == "pending")
     for item in self_contradicted:
         item.update(disputed=True, dismissed_by="",
                     basis=tr(lang, "{tools} 报出；AI 复核判为不成立，但{why}，两者矛盾，保留待人确认",
@@ -538,8 +543,47 @@ def _sfr_name(sfr: dict[str, Any], lang: str = "zh") -> str:
     return tr(lang, SFR_ZH[catalogue]) if catalogue in SFR_ZH else str(sfr.get("title") or catalogue or sfr["id"])
 
 
+def _kin(rows: list[dict[str, Any]]) -> dict[tuple[str, str, str], list[dict[str, Any]]]:
+    """(path, function, kind) -> the tools' entries there: what an AI finding's basis names beside it."""
+    out: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        if row.get("origin") != "ai" and row.get("function"):
+            out[(str(row["path"]), str(row["function"]), str(row.get("family") or ""))].append(row)
+    return out
+
+
+def _ai_basis(row: dict[str, Any], first: dict[str, Any], lang: str,
+              kin: dict[tuple[str, str, str], list[dict[str, Any]]]) -> str:
+    """What an AI finding rests on: the lens that found it, the line and the code it quoted, the second look,
+    where its proposed level came from, and the tools' entries of the same kind in the same function."""
+    quote = " ".join(str(first.get("evidence_quote") or "").split())[:120]
+    basis = tr(lang, "AI 发现（{lens}，第 {line} 行：{quote}），第二次独立复核{verdict}",
+               lens=str(first.get("lens") or "?"), line=str(first.get("line") or row.get("line_start")),
+               quote=f"`{quote}`" if quote else "-",
+               verdict=tr(lang, "确认成立" if str(first.get("verdict")) == "CONFIRMED" else "认为很可能成立"))
+    level = str(row.get("proposed_level") or "")
+    if level and row.get("proposed_source") in ("tools", "category"):
+        basis += tr(lang, "；") + tr(lang, "建议等级：{level}（{how}）",
+                                     level=tr(lang, PROFILE_LEVEL_ZH.get(level, level)),
+                                     how=tr(lang, "跟随本评估同类工具告警的等级" if row["proposed_source"] == "tools"
+                                            else "按缺陷类别"))
+    neighbours = kin.get((str(row["path"]), str(row.get("function") or ""), str(row.get("family") or "")), [])
+    if neighbours:
+        named = []
+        for other in sorted(neighbours, key=lambda r: str(r["pv_id"])):
+            if other.get("status") in ("false_positive", "not_exploitable"):
+                named.append(tr(lang, "{pv}（评估员排除）", pv=other["pv_id"]))
+            elif str((other.get("ai") or {}).get("verdict") or "") == "FALSE_POSITIVE":
+                named.append(tr(lang, "{pv}（AI 判为不成立）", pv=other["pv_id"]))
+            else:
+                named.append(str(other["pv_id"]))
+        basis += tr(lang, "；") + tr(lang, "同一函数的同类工具告警：{list}", list=join(lang, named))
+    return basis
+
+
 def _item(row: dict[str, Any], members: list[dict[str, Any]], sfr_titles: dict[str, str], bucket: str,
-          words: _Words, *, by: str = "") -> dict[str, Any]:
+          words: _Words, *, by: str = "",
+          kin: dict[tuple[str, str, str], list[dict[str, Any]]] | None = None) -> dict[str, Any]:
     lang = words.lang
     first = members[0] if members else {}
     ai = row.get("ai") or {}
@@ -549,8 +593,7 @@ def _item(row: dict[str, Any], members: list[dict[str, Any]], sfr_titles: dict[s
     from_ai = row.get("origin") == "ai"
     tools = [t for t in row.get("tools") or [] if t != "ai"]
     if from_ai:
-        basis = tr(lang, "AI 发现，第二次独立复核确认" if str(first.get("verdict")) == "CONFIRMED"
-                   else "AI 发现，第二次独立复核认为很可能成立")
+        basis = _ai_basis(row, first, lang, kin or {})
     else:
         basis = tr(lang, "{tools} 报出，{verdict}", tools=join(lang, tools) or tr(lang, "工具"),
                    verdict=tr(lang, VERDICT_ZH[verdict]) if verdict in VERDICT_ZH else verdict)

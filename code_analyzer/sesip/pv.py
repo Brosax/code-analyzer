@@ -62,6 +62,9 @@ class Entry:
     pv_id: str = ""
     match: str = ""                 # how the number was kept: fingerprint | anchor | moved | new
     origin: str = "tool"            # tool | tool+ai | ai (a promoted AI finding is a member)
+    # where an AI finding's proposed level came from: "tools" (the provable level tools in this evaluation
+    # have for the same kind), "category" (the profile's rule for its kind), "" (not an AI-only entry)
+    proposed_source: str = ""
 
     def as_row(self) -> dict[str, Any]:
         return asdict(self)
@@ -80,6 +83,8 @@ def build_entries(clusters: Iterable[dict[str, Any]], members_of: dict[str, list
     minimum = profile.rank(profile.min_level)
     entries: list[Entry] = []
     outside = 0
+    clusters = list(clusters)
+    by_tools = _tool_levels(clusters, members_of, profile)
     for cluster in clusters:
         members = members_of.get(cluster["cluster_id"], [])
         module = profile.module_of(str(cluster["path"]))
@@ -93,8 +98,17 @@ def build_entries(clusters: Iterable[dict[str, Any]], members_of: dict[str, list
             proposed = ""
         else:
             level, basis = UNMAPPED, UNMAPPED
-            suggestions = [g[2] for g, _ in grades if g[2]]
+            # The tools' own suggestions speak for an entry they reported; an AI finding's kind proposes a
+            # level only for an entry no tool reported.
+            static_grades = [(g, row) for g, row in grades if row.get("engine") != "llm"]
+            suggestions = [g[2] for g, _ in (static_grades or grades) if g[2]]
             proposed = max(suggestions, key=profile.rank) if suggestions else ""
+        source = ""
+        if level == UNMAPPED and members and all(row.get("engine") == "llm" for row in members):
+            if by_tools.get(str(cluster["family"])):
+                proposed, source = by_tools[str(cluster["family"])], "tools"
+            elif proposed:
+                source = "category"
         tools = sorted({str(row["tool"]) for row in members})
         # Engines agreeing means independent tools; an AI finding is advice and never counts as one.
         static = {str(row["tool"]) for row in members if row.get("engine") != "llm"}
@@ -134,12 +148,28 @@ def build_entries(clusters: Iterable[dict[str, Any]], members_of: dict[str, list
             int(cluster["line_start"]), int(cluster["line_end"]), module, partition, level, basis, proposed, sfr,
             tools, sorted({str(row["fingerprint"]) for row in members}),
             sorted({str(row.get("line_text_sha") or "") for row in members} - {""}), decisive_sha,
-            sum(why.values()), why, multi, origin=origin,
+            sum(why.values()), why, multi, origin=origin, proposed_source=source,
         ))
     counts = {"main": 0, "unmapped": 0, "below": 0}
     for entry in entries:
         counts[entry.partition] += 1
     return Triage(entries, outside, counts)
+
+
+def _tool_levels(clusters: list[dict[str, Any]], members_of: dict[str, list[dict[str, Any]]],
+                 profile: Profile) -> dict[str, str]:
+    """Kind of defect -> the provable level the tools' entries of that kind have in this evaluation (the most
+    common one; the higher on a tie).  An AI finding of that kind is proposed the same level."""
+    counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for cluster in clusters:
+        if profile.module_of(str(cluster["path"])) is None:
+            continue
+        grades = [profile.grade(row) for row in members_of.get(cluster["cluster_id"], []) if row.get("engine") != "llm"]
+        provable = [g[0] for g in grades if g[1] in PROVABLE_BASES]
+        if provable:
+            counts[str(cluster["family"])][max(provable, key=profile.rank)] += 1
+    return {family: max(levels, key=lambda level: (levels[level], profile.rank(level)))
+            for family, levels in counts.items()}
 
 
 def number(entries: list[Entry], previous: list[dict[str, Any]]) -> tuple[list[Entry], list[dict[str, Any]]]:

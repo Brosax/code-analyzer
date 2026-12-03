@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from code_analyzer.sesip.profile import load_profile
 from code_analyzer.sesip.pv import build_entries, number, numbering_record
 
@@ -81,3 +83,42 @@ def test_numbering_is_deterministic() -> None:
     one, _ = number(triage_of(specs), [])
     two, _ = number(triage_of(list(reversed(specs))), [])
     assert {e.cluster_id: e.pv_id for e in one} == {e.cluster_id: e.pv_id for e in two}
+
+
+def _ai(fingerprint: str, family: str, line: int = 1) -> dict[str, Any]:
+    return {"fingerprint": fingerprint, "line": str(line), "original_severity": "unknown", "tool": "ai", "engine": "llm",
+            "rule_id": f"ai-{family}", "family": family, "canonical_path": "a.c", "function": "f",
+            "line_text_sha": f"sha-{fingerprint}", "evidence_context": "ai-review"}
+
+
+@pytest.mark.parametrize("name", ["generic-sesip", "rt700-tp-v1.1"])
+def test_an_ai_finding_is_proposed_a_level_by_its_kind(name: str) -> None:
+    """An AI finding has no native level; the profile proposes one by the kind of defect, never a provable one."""
+    profile = load_profile(name)
+    def proposed(family: str) -> tuple[str, str, str]:
+        return profile.grade({"tool": "ai", "engine": "llm", "family": family, "original_severity": "unknown"})
+    assert proposed("uninitialized") == ("unmapped", "unmapped", "error")      # as cppcheck's own level for it
+    assert proposed("null-dereference")[2] == proposed("authentication")[2] == "error"
+    assert proposed("resource-leak")[2] == proposed("state-machine")[2] == "warning"
+    assert proposed("dead-code")[2] == "style" and proposed("something-new")[2] == "warning"
+    # the tools keep their own rules
+    assert profile.grade({"tool": "cppcheck", "original_severity": "error", "family": "uninitialized"})[1] == "native-exact"
+
+
+def test_an_ai_finding_follows_the_level_the_tools_have_for_its_kind() -> None:
+    profile = load_profile("generic-sesip")
+    clusters = [cluster("T", 1, family="resource-leak"), cluster("L", 10, family="resource-leak"),
+                cluster("S", 20, family="state-machine"), cluster("M", 30, family="buffer")]
+    members = {
+        "T": [member("t", 1, severity="error")],                    # cppcheck memleak: provably "error"
+        "L": [_ai("l", "resource-leak", 10)],                         # A alone would say "warning"
+        "S": [_ai("s", "state-machine", 20)],                         # no tool reports this kind
+        # a tool reported it too: the tool's own suggestion speaks, not the AI finding's kind
+        "M": [{**member("m", 30, severity="unknown", tool="splint"), "rule_id": "boundswrite"}, _ai("a", "buffer", 30)],
+    }
+    by = {e.cluster_id: e for e in build_entries(clusters, members, profile).entries}
+    assert (by["L"].partition, by["L"].level, by["L"].proposed_level, by["L"].proposed_source) == (
+        "unmapped", "unmapped", "error", "tools")
+    assert (by["S"].proposed_level, by["S"].proposed_source) == ("warning", "category")
+    assert (by["M"].origin, by["M"].proposed_level, by["M"].proposed_source) == ("tool+ai", "warning", "")
+    assert by["T"].proposed_source == ""
