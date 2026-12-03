@@ -129,3 +129,8 @@ def test_an_ai_finding_follows_the_level_the_tools_have_for_its_kind() -> None:
                           for i in range(3)}, "C": [_ai("c", "crypto-misuse", 50)]}
     by = {e.cluster_id: e for e in build_entries([*clusters, *hints, crypto], more, profile).entries}
     assert (by["C"].proposed_level, by["C"].proposed_source) == ("error", "category")
+    # an "error" by its kind is not pulled down by the tools' "warning" (H7P PV-0175: an AI buffer finding)
+    overflow = [cluster("W", 60, family="buffer"), cluster("B", 70, family="buffer")]
+    tools_warn = {"W": [{**member("w", 60, severity="warning"), "family": "buffer"}], "B": [_ai("b", "buffer", 70)]}
+    by = {e.cluster_id: e for e in build_entries(overflow, tools_warn, profile).entries}
+    assert (by["B"].proposed_level, by["B"].proposed_source) == ("error", "category")

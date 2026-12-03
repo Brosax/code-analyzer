@@ -85,6 +85,7 @@ def build_entries(clusters: Iterable[dict[str, Any]], members_of: dict[str, list
     outside = 0
     clusters = list(clusters)
     by_tools = _tool_levels(clusters, members_of, profile)
+    top = max((str(item["id"]) for item in profile.data.get("level", [])), key=profile.rank, default="")
     for cluster in clusters:
         members = members_of.get(cluster["cluster_id"], [])
         module = profile.module_of(str(cluster["path"]))
@@ -105,8 +106,12 @@ def build_entries(clusters: Iterable[dict[str, Any]], members_of: dict[str, list
             proposed = max(suggestions, key=profile.rank) if suggestions else ""
         source = ""
         if level == UNMAPPED and members and all(row.get("engine") == "llm" for row in members):
-            if by_tools.get(str(cluster["family"])):
-                proposed, source = by_tools[str(cluster["family"])], "tools"
+            follow = by_tools.get(str(cluster["family"]), "")
+            # The tools' level may raise what the kind proposes, or replace it below the top level -- never
+            # pull a top-level proposal down (H7P PV-0175: an AI buffer finding, "error" by its kind, would
+            # have followed the tools' "warning").
+            if follow and not (proposed == top and profile.rank(follow) < profile.rank(proposed)):
+                proposed, source = follow, "tools"
             elif proposed:
                 source = "category"
         tools = sorted({str(row["tool"]) for row in members})
