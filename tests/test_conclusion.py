@@ -405,6 +405,66 @@ def test_a_tool_entry_the_ai_ruled_out_folds_into_its_confirmed_twin_in_the_same
     assert "was ruled out by the AI review, which contradicts this confirmation" in english["risks"][0]["basis"]
 
 
+def test_a_false_positive_that_argues_against_itself_stays_a_risk(tmp_path: Path) -> None:
+    """fw-sample, mod_01 op_a (PV-0046, 2026-12-03): splint's leak came back FALSE_POSITIVE with a summary and a
+    rationale that both say the memory is never freed, and the known defect left the list.  An answer whose fix
+    changes the code, or whose own words say the defect is there, does not dismiss the entry."""
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "mod_01.c").write_text("void op_a(void) { }\n", encoding="utf-8")
+    ws = Workspace.create_at(tmp_path / "eval", source)
+    active.select_builtin(ws, "generic-sesip")
+    base = {"partition": "unmapped", "path": "src/mod_01.c", "line_end": 13, "family": "resource-leak",
+            "status": "open", "sfr": [], "priority": 5, "level_basis": "unmapped", "level": "unmapped",
+            "proposed_level": "warning", "origin": "tool", "tools": ["splint"]}
+    fp = {"verdict": "FALSE_POSITIVE", "fix_zh": "无需修改"}
+    rows = [
+        {**base, "pv_id": "PV-0046", "line_start": 13, "function": "op_a", "cluster_id": "K1", "ai": {
+            **fp, "summary_zh": "函数 op_a 分配了内存但未在返回前释放，导致内存泄漏。",
+            "rationale": "The function allocates memory at line 8 and returns at line 13 without calling free, which "
+                         "is a resource leak. However, the function is declared as void op_a() and the caller op_b() "
+                         "is also void, implying this is likely a test or initialization stub."}},
+        # only the English rationale says it
+        {**base, "pv_id": "PV-0047", "line_start": 20, "function": "op_b", "cluster_id": "K2", "ai": {
+            **fp, "summary_zh": "调用方负责释放。", "rationale": "The pointer is never freed before the function returns."}},
+        # the fix asks for a change
+        {**base, "pv_id": "PV-0048", "line_start": 30, "function": "op_c", "cluster_id": "K3", "ai": {
+            **fp, "fix_zh": "在函数返回前调用 free(data) 释放内存。", "summary_zh": "调用方负责释放。",
+            "rationale": "The caller owns the buffer."}},
+        # genuine dismissals, in both languages: the words deny the defect
+        {**base, "pv_id": "PV-0049", "line_start": 40, "function": "op_d", "cluster_id": "K4", "ai": {
+            **fp, "summary_zh": "调用方在使用后释放了 data，不会导致内存泄漏。",
+            "rationale": "The caller frees data after use, so the allocation is not leaked."}},
+        {**base, "pv_id": "PV-0050", "line_start": 50, "function": "op_e", "family": "buffer", "cluster_id": "K5",
+         "ai": {**fp, "fix_zh": "无需修改。", "summary_zh": "拷贝长度等于缓冲区大小，没有越界。",
+                "rationale": "The buffer holds 100 bytes and the copy writes 100, so no overflow occurs."}},
+        # fw-sample mod_02 op_b (PV-0080): "未发生越界读取" denies the defect it names
+        {**base, "pv_id": "PV-0052", "line_start": 68, "function": "op_g", "family": "buffer", "cluster_id": "K7",
+         "ai": {**fp, "summary_zh": "代码在分配了10个元素的空间后，循环索引i从0到9访问数组，未发生越界读取。",
+                "rationale": "The loop reads indices 0 to 9 of a 10-element allocation."}},
+        # a later model ruled it out cleanly, an earlier one contradicted itself: one such answer is enough
+        {**base, "pv_id": "PV-0051", "line_start": 60, "function": "op_f", "cluster_id": "K6", "ai": {
+            **fp, "summary_zh": "调用方负责释放。", "rationale": "The caller frees it.", "models": [
+                {"model": "a", **fp, "summary_zh": "导致内存泄漏。", "rationale": "x"},
+                {"model": "b", **fp, "summary_zh": "调用方负责释放。", "rationale": "The caller frees it."}]}},
+    ]
+    result = conclusion.build(ws, _Rows(rows), active.active_profile(ws), functions={"src/mod_01.c": []},  # type: ignore[arg-type]
+                              manifest={"tools": {}}, inventory=[{"path": "src/mod_01.c", "is_header": False}])
+    risks = {risk["pv_id"]: risk for risk in result["risks"]}
+    assert set(risks) == {"PV-0046", "PV-0047", "PV-0048", "PV-0051"}
+    assert all(risk["disputed"] and risk["dismissed_by"] == "" for risk in risks.values())
+    assert risks["PV-0046"]["basis"] == ("splint 报出；AI 复核判为不成立，但它的理由写着缺陷存在"
+                                         "（“函数 op_a 分配了内存但未在返回前释放，导致内存泄漏。”），两者矛盾，保留待人确认")
+    assert "never freed" in risks["PV-0047"]["basis"]
+    assert "它写的修复建议要改代码（“在函数返回前调用 free(data) 释放内存。”）" in risks["PV-0048"]["basis"]
+    assert sorted(d["pv_id"] for d in result["dismissed"]) == ["PV-0049", "PV-0050", "PV-0052"]
+    assert result["counts"]["ai_self_contradicted"] == 4 and result["counts"]["dismissed_by_ai"] == 3
+    assert any(n.startswith("4 条清单条目 AI 复核判为不成立，但它自己写的修复建议或理由说缺陷存在") for n in result["notes"])
+    english = conclusion.build(ws, _Rows(rows), active.active_profile(ws), functions={"src/mod_01.c": []},  # type: ignore[arg-type]
+                               manifest={"tools": {}}, inventory=[{"path": "src/mod_01.c", "is_header": False}], lang="en")
+    assert "the AI review ruled it out, but its own reasoning says the defect is there" in english["risks"][0]["basis"]
+
+
 def test_a_full_review_reads_a_function_even_where_a_tool_alarmed(workspace: Workspace) -> None:
     """a.c::copy carries a tool alarm in a memory family; the normal plan leaves the memory lens to T1,
     the full plan still reads it -- the look that finds what the alarm was not about."""

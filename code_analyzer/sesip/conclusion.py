@@ -7,7 +7,9 @@ list entry lands in exactly one of
 
     risks       listed entries at or above the profile's list threshold -- including a top-level
                 entry that only the AI ruled out, which stays here marked "disputed"
-    dismissed   listed entries an analyst ruled out, or the AI did when below the top level -- unless a
+    dismissed   listed entries an analyst ruled out, or the AI did when below the top level -- unless its
+                answer argues against itself (a fix that changes the code, or words that say the defect is
+                there: it stays a risk, disputed), or unless a
                 confirmed risk of the same kind sits in the same function: then the AI said both "there is
                 such a defect here" and "this tool's report of it is wrong", and the entry is folded into
                 that risk with the contradiction named, not dropped
@@ -38,6 +40,7 @@ from typing import Any
 from ..evidence.store import Store
 from ..evidence.workspace import Workspace
 from ..i18n import join, tr
+from . import consistency
 from .profile import Profile
 from .relevance import QUALITY_FAMILIES
 
@@ -140,6 +143,16 @@ MAX_WALK = 50_000
 HEADER_SUFFIXES = {".h", ".hh", ".hpp", ".hxx", ".h++"}
 
 
+def self_contradiction(view: dict[str, Any], lang: str = "zh") -> str:
+    """Why a FALSE_POSITIVE answer contradicts itself, in the page's words ("" when it does not)."""
+    kind, text = consistency.contradiction(view)
+    if kind == "fix":
+        return tr(lang, "它写的修复建议要改代码（“{fix}”）", fix=text)
+    if kind == "words":
+        return tr(lang, "它的理由写着缺陷存在（“{text}”）", text=text)
+    return ""
+
+
 def build(workspace: Workspace, store: Store, profile: Profile, *, functions: dict[str, list[str]] | None = None,
           manifest: dict[str, Any] | None = None, inventory: list[dict[str, Any]] | None = None,
           lang: str = "zh", code: Any = None) -> dict[str, Any]:
@@ -216,7 +229,12 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
             risks.append(item)
             open_on[str(row["path"])] += 1
         elif verdict == "FALSE_POSITIVE":
-            dismissed.append(_item(row, members, sfr_titles, bucket, words, by="ai"))
+            item = _item(row, members, sfr_titles, bucket, words, by="ai")
+            if bucket != "low":
+                # Every model's answer is read: one that ruled it out while saying the defect is there is enough.
+                item["contradiction"] = next((why for why in (self_contradiction(view, lang)
+                                                              for view in (ai.get("models") or [ai])) if why), "")
+            dismissed.append(item)
             if bucket != "low":
                 # A hint below the list threshold never blocks "clear" when nobody read it, so it must
                 # not block it because the AI read it and said no.
@@ -233,6 +251,16 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
     for item in contradicted:
         if item["level"] != "low":          # counted above only when it was at the list's level
             ai_ruled_out[item["path"]] -= 1
+    # What the fold did not take in and argues against itself stays a risk, for a person to settle.
+    self_contradicted = [item for item in dismissed if item.get("contradiction")]
+    dismissed = [item for item in dismissed if not item.get("contradiction")]
+    for item in self_contradicted:
+        item.update(disputed=True, dismissed_by="",
+                    basis=tr(lang, "{tools} 报出；AI 复核判为不成立，但{why}，两者矛盾，保留待人确认",
+                             tools=join(lang, item["tools"]) or tr(lang, "工具"), why=item["contradiction"]))
+        risks.append(item)
+        open_on[item["path"]] += 1
+        ai_ruled_out[item["path"]] -= 1
     unbuilt_n = _mark_unbuilt(code, [*risks, *dismissed], lang)
     risks.sort(key=lambda r: (_BUCKET_ORDER[r["level"]], _VERDICT_ORDER.get(r["verdict"], 2), -r["priority"],
                               r["path"], r["line"]))
@@ -241,6 +269,9 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
     parts, other = _parts(workspace, reviews, functions, manifest, inventory, open_on, ai_ruled_out, ai_ran, lang)
     states = Counter(part["state"] for part in parts)
     notes = _notes(workspace, store, manifest, reviews, ai_ran, lang)
+    if self_contradicted:
+        notes.append(tr(lang, "{n} 条清单条目 AI 复核判为不成立，但它自己写的修复建议或理由说缺陷存在，两者矛盾；"
+                              "这些条目没有排除，留在“有风险”里待人确认。", n=len(self_contradicted)))
     if contradicted:
         notes.append(tr(lang, "{n} 条工具告警被 AI 复核判为不成立，但同一函数里同类的风险已确认成立；两次判断不一致，"
                               "这些告警没有排除，已并入那条风险，请评估员确认。", n=len(contradicted)))
@@ -262,7 +293,7 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
               "medium": sum(1 for r in risks if r["level"] == "medium"),
               "unrated": sum(1 for r in risks if r["level"] == "unrated"),
               "dismissed_by_ai": sum(1 for d in dismissed if d["dismissed_by"] == "ai"),
-              "ai_contradicted": len(contradicted),
+              "ai_contradicted": len(contradicted), "ai_self_contradicted": len(self_contradicted),
               "dismissed_by_analyst": sum(1 for d in dismissed if d["dismissed_by"] == "analyst"),
               "clear": states["clear"], "partial": states["partial"], "tools_only": states["tools_only"],
               "unchecked": states["unchecked"] + sum(o["count"] for o in other if o["kind"] == "binary"),
