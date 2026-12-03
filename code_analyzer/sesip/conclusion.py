@@ -597,6 +597,14 @@ def _item(row: dict[str, Any], members: list[dict[str, Any]], sfr_titles: dict[s
     else:
         basis = tr(lang, "{tools} 报出，{verdict}", tools=join(lang, tools) or tr(lang, "工具"),
                    verdict=tr(lang, VERDICT_ZH[verdict]) if verdict in VERDICT_ZH else verdict)
+        merged = {"tool": "来自工具的建议", "ai-category": "来自 AI 发现，按缺陷类别",
+                  "ai-tools": "来自 AI 发现，跟随本评估同类工具告警的等级"}
+        if row.get("origin") == "tool+ai" and row.get("proposed_source") in merged and row.get("proposed_level") \
+                and row.get("level_basis") == "unmapped":
+            # a tool and the AI on one defect: say which of the two proposed the level shown
+            basis += tr(lang, "；") + tr(lang, "建议等级：{level}（{how}）",
+                                         level=tr(lang, PROFILE_LEVEL_ZH.get(row["proposed_level"], row["proposed_level"])),
+                                         how=tr(lang, merged[row["proposed_source"]]))
     reason, reason_lang = words.ai(ai.get("summary_zh") or first.get("summary_zh"),
                                    ai.get("rationale") or first.get("rationale"))
     if not reason:

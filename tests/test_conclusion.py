@@ -518,6 +518,23 @@ def test_an_ai_finding_says_what_it_rests_on_and_where_its_level_came_from(tmp_p
         r["pv_id"]: r for r in english["risks"]}["PV-0300"]["basis"]
 
 
+def test_a_merged_entry_says_whose_proposal_its_level_is(tmp_path: Path) -> None:
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "mod_02.c").write_text("void op_c(void) { }\n", encoding="utf-8")
+    ws = Workspace.create_at(tmp_path / "eval", source)
+    active.select_builtin(ws, "generic-sesip")
+    rows = [{"pv_id": "PV-0066", "partition": "unmapped", "path": "src/mod_02.c", "function": "op_c", "line_start": 19,
+             "line_end": 19, "family": "uninitialized", "status": "open", "sfr": [], "priority": 5,
+             "level_basis": "unmapped", "level": "unmapped", "proposed_level": "error", "proposed_source": "ai-category",
+             "origin": "tool+ai", "tools": ["ai", "splint"], "cluster_id": "K1", "ai": {"verdict": "CONFIRMED"}}]
+    result = conclusion.build(ws, _Rows(rows), active.active_profile(ws), functions={"src/mod_02.c": ["op_c"]},  # type: ignore[arg-type]
+                              manifest={"tools": {}}, inventory=[{"path": "src/mod_02.c", "is_header": False}])
+    [risk] = result["risks"]
+    assert risk["level"] == "high"
+    assert risk["basis"] == "splint 报出，AI 复核确认；建议等级：错误（来自 AI 发现，按缺陷类别）"
+
+
 def test_what_argues_against_itself_is_not_counted_as_waiting_for_a_second_look(tmp_path: Path) -> None:
     """H7P after deploying 45b7afe: the note said 13 entries were dismissed waiting for a second look, but 3 of
     them argued against themselves and stood under risks -- 10 were waiting."""

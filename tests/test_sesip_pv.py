@@ -113,14 +113,14 @@ def test_an_ai_finding_follows_the_level_the_tools_have_for_its_kind() -> None:
         "T": [member("t", 1, severity="error")],                    # cppcheck memleak: provably "error"
         "L": [_ai("l", "resource-leak", 10)],                         # A alone would say "warning"
         "S": [_ai("s", "state-machine", 20)],                         # no tool reports this kind
-        # a tool reported it too: the tool's own suggestion speaks, not the AI finding's kind
+        # a tool reported it too: the higher of the tool's suggestion (warning) and the AI kind's (error)
         "M": [{**member("m", 30, severity="unknown", tool="splint"), "rule_id": "boundswrite"}, _ai("a", "buffer", 30)],
     }
     by = {e.cluster_id: e for e in build_entries(clusters, members, profile).entries}
     assert (by["L"].partition, by["L"].level, by["L"].proposed_level, by["L"].proposed_source) == (
         "unmapped", "unmapped", "error", "tools")
     assert (by["S"].proposed_level, by["S"].proposed_source) == ("warning", "category")
-    assert (by["M"].origin, by["M"].proposed_level, by["M"].proposed_source) == ("tool+ai", "warning", "")
+    assert (by["M"].origin, by["M"].proposed_level, by["M"].proposed_source) == ("tool+ai", "error", "ai-category")
     assert by["T"].proposed_source == ""
     # style hints below the list do not speak for a kind: on H7P "crypto" in a function name, at level "style"
     hints = [cluster(f"H{i}", 40 + i, family="crypto-misuse") for i in range(3)]
@@ -134,3 +134,23 @@ def test_an_ai_finding_follows_the_level_the_tools_have_for_its_kind() -> None:
     tools_warn = {"W": [{**member("w", 60, severity="warning"), "family": "buffer"}], "B": [_ai("b", "buffer", 70)]}
     by = {e.cluster_id: e for e in build_entries(overflow, tools_warn, profile).entries}
     assert (by["B"].proposed_level, by["B"].proposed_source) == ("error", "category")
+
+
+def test_a_tool_and_an_ai_finding_on_one_defect_are_proposed_the_higher_level() -> None:
+    """fw-sample mod_02 op_c: splint's read of a half-written array joined the AI's uninitialised-read finding
+    on that line (8d6dcb6); the entry then took splint's "warning" and the known defect dropped from high."""
+    profile = load_profile("generic-sesip")
+    def splint(fingerprint: str, line: int, family: str) -> dict[str, Any]:
+        return {**member(fingerprint, line, severity="unknown", tool="splint"), "rule_id": "boundsread", "family": family}
+    clusters = [cluster("M", 19, family="uninitialized"), cluster("S", 30, family="uninitialized"),
+                cluster("R", 40, family="resource-leak")]
+    members = {
+        "M": [splint("s", 19, "uninitialized"), _ai("a", "uninitialized", 19)],   # warning vs error: error
+        "S": [splint("t", 30, "uninitialized")],                                   # tools only: unchanged
+        "R": [{**member("r", 40, severity="unknown", tool="splint"), "family": "resource-leak"},
+              _ai("b", "resource-leak", 40)],                                       # warning vs warning: the tool's
+    }
+    by = {e.cluster_id: e for e in build_entries(clusters, members, profile).entries}
+    assert (by["M"].origin, by["M"].proposed_level, by["M"].proposed_source) == ("tool+ai", "error", "ai-category")
+    assert (by["S"].origin, by["S"].proposed_level, by["S"].proposed_source) == ("tool", "warning", "")
+    assert (by["R"].proposed_level, by["R"].proposed_source) == ("warning", "tool")

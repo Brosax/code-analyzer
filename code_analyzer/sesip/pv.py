@@ -62,8 +62,10 @@ class Entry:
     pv_id: str = ""
     match: str = ""                 # how the number was kept: fingerprint | anchor | moved | new
     origin: str = "tool"            # tool | tool+ai | ai (a promoted AI finding is a member)
-    # where an AI finding's proposed level came from: "tools" (the provable level tools in this evaluation
-    # have for the same kind), "category" (the profile's rule for its kind), "" (not an AI-only entry)
+    # where an unmapped entry's proposed level came from.  An AI finding alone: "tools" (the provable level
+    # tools in this evaluation have for its kind) or "category" (the profile's rule for its kind).  A tool and
+    # an AI finding on one defect: "tool" (the tools' own suggestion), "ai-category" or "ai-tools" (the AI
+    # finding's, which was higher).  "" for a tools-only entry.
     proposed_source: str = ""
 
     def as_row(self) -> dict[str, Any]:
@@ -99,21 +101,22 @@ def build_entries(clusters: Iterable[dict[str, Any]], members_of: dict[str, list
             proposed = ""
         else:
             level, basis = UNMAPPED, UNMAPPED
-            # The tools' own suggestions speak for an entry they reported; an AI finding's kind proposes a
-            # level only for an entry no tool reported.
-            static_grades = [(g, row) for g, row in grades if row.get("engine") != "llm"]
-            suggestions = [g[2] for g, _ in (static_grades or grades) if g[2]]
-            proposed = max(suggestions, key=profile.rank) if suggestions else ""
+            proposed = ""
         source = ""
-        if level == UNMAPPED and members and all(row.get("engine") == "llm" for row in members):
-            follow = by_tools.get(str(cluster["family"]), "")
-            # The tools' level may raise what the kind proposes, or replace it below the top level -- never
-            # pull a top-level proposal down (H7P PV-0175: an AI buffer finding, "error" by its kind, would
-            # have followed the tools' "warning").
-            if follow and not (proposed == top and profile.rank(follow) < profile.rank(proposed)):
-                proposed, source = follow, "tools"
-            elif proposed:
-                source = "category"
+        if level == UNMAPPED:
+            tool_side = _highest([g[2] for g, row in grades if row.get("engine") != "llm"], profile)
+            ai_side, ai_source = _ai_proposal([g[2] for g, row in grades if row.get("engine") == "llm"],
+                                              by_tools.get(str(cluster["family"]), ""), top, profile)
+            if not any(row.get("engine") == "llm" for row in members):
+                proposed = tool_side                       # a tools-only entry: the tools' suggestion
+            elif not any(row.get("engine") != "llm" for row in members):
+                proposed, source = ai_side, ai_source      # an AI finding alone: its kind, or the tools' level
+            elif ai_side and profile.rank(ai_side) > profile.rank(tool_side):
+                # A tool and the AI on one defect: the higher of the two proposals (fw-sample mod_02: splint
+                # suggests "warning" for an uninitialised read the AI's kind calls "error").
+                proposed, source = ai_side, f"ai-{ai_source}"
+            else:
+                proposed, source = tool_side, "tool" if tool_side else ""
         tools = sorted({str(row["tool"]) for row in members})
         # Engines agreeing means independent tools; an AI finding is advice and never counts as one.
         static = {str(row["tool"]) for row in members if row.get("engine") != "llm"}
@@ -159,6 +162,22 @@ def build_entries(clusters: Iterable[dict[str, Any]], members_of: dict[str, list
     for entry in entries:
         counts[entry.partition] += 1
     return Triage(entries, outside, counts)
+
+
+def _highest(levels: list[str], profile: Profile) -> str:
+    levels = [level for level in levels if level]
+    return max(levels, key=profile.rank) if levels else ""
+
+
+def _ai_proposal(suggestions: list[str], follow: str, top: str, profile: Profile) -> tuple[str, str]:
+    """(level, "category" | "tools") an AI finding is proposed: its kind's level, or the level the tools have
+    for its kind in this evaluation.  The tools' level may raise the kind's, or replace it below the top level
+    -- never pull a top-level proposal down (H7P PV-0175: an AI buffer finding, "error" by its kind, would
+    have followed the tools' "warning")."""
+    kind = _highest(suggestions, profile)
+    if follow and not (kind == top and profile.rank(follow) < profile.rank(kind)):
+        return follow, "tools"
+    return kind, "category" if kind else ""
 
 
 def _tool_levels(clusters: list[dict[str, Any]], members_of: dict[str, list[dict[str, Any]]],
