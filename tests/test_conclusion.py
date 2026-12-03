@@ -357,6 +357,54 @@ def test_several_tools_on_one_defect_are_one_row(tmp_path: Path) -> None:
     assert by_function["g"]["also"] == []
 
 
+def test_a_tool_entry_the_ai_ruled_out_folds_into_its_confirmed_twin_in_the_same_function(tmp_path: Path) -> None:
+    """fw-sample, mod_04 op_a (2026-12-03): verify called GCC's leak at line 30 not a defect, while the AI's own
+    look at op_a found the leak (line 26) and its second look confirmed it -- one leak, "not a defect" under
+    dismissed and "a defect" under risks.  The ruled-out entry joins the confirmed one, contradiction named."""
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "mod_04.c").write_text("void op_a(void) { }\n", encoding="utf-8")
+    ws = Workspace.create_at(tmp_path / "eval", source)
+    active.select_builtin(ws, "generic-sesip")
+    base = {"partition": "unmapped", "path": "src/mod_04.c", "function": "op_a", "line_end": 30,
+            "family": "resource-leak", "status": "open", "sfr": [], "priority": 5, "level_basis": "unmapped",
+            "level": "unmapped", "proposed_level": "warning"}
+    rows = [
+        {**base, "pv_id": "PV-0004", "line_start": 30, "tools": ["gcc"], "origin": "tool", "cluster_id": "K4",
+         "ai": {"verdict": "FALSE_POSITIVE", "rationale": "data is freed by the caller."}},
+        {**base, "pv_id": "PV-0006", "line_start": 26, "tools": ["ai"], "origin": "ai", "cluster_id": "K6",
+         "proposed_level": "", "ai": None},
+        # the same kind in another function, another kind in op_a, and what an analyst ruled out: all stay out
+        {**base, "pv_id": "PV-0007", "line_start": 40, "function": "op_b", "tools": ["gcc"], "origin": "tool",
+         "cluster_id": "K7", "ai": {"verdict": "FALSE_POSITIVE"}},
+        {**base, "pv_id": "PV-0008", "line_start": 27, "family": "buffer", "tools": ["splint"], "origin": "tool",
+         "cluster_id": "K8", "ai": {"verdict": "FALSE_POSITIVE"}},
+        {**base, "pv_id": "PV-0009", "line_start": 28, "tools": ["splint"], "origin": "tool", "cluster_id": "K9",
+         "status": "false_positive", "ai": None},
+    ]
+    result = conclusion.build(ws, _Rows(rows), active.active_profile(ws), functions={"src/mod_04.c": ["op_a", "op_b"]},  # type: ignore[arg-type]
+                              manifest={"tools": {}}, inventory=[{"path": "src/mod_04.c", "is_header": False}])
+    [risk] = result["risks"]
+    assert risk["pv_id"] == "PV-0006" and risk["origin"] == "ai"
+    assert [(a["pv_id"], a["line"], a["tools"], a["verdict"], a["contradicted"]) for a in risk["also"]] == [
+        ("PV-0004", 30, ["gcc"], "FALSE_POSITIVE", True)]
+    assert risk["basis"].endswith("；同一处 gcc 的告警（第 30 行，PV-0004）被 AI 复核判为不成立，与本条的确认不一致，请评估员确认")
+    assert sorted(d["pv_id"] for d in result["dismissed"]) == ["PV-0007", "PV-0008", "PV-0009"]
+    assert result["counts"]["ai_contradicted"] == 1 and result["counts"]["dismissed_by_ai"] == 2
+    assert any(n.startswith("1 条工具告警被 AI 复核判为不成立，但同一函数里同类的风险已确认成立") for n in result["notes"])
+    text = conclusion.to_markdown(result, "demo")
+    assert "PV-0004" in text and "与本条的确认不一致" in text
+    # only a confirmed risk takes it in: an unverified tool entry of the same kind does not
+    rows[1] = {**rows[1], "origin": "tool", "tools": ["splint"], "ai": None}
+    result = conclusion.build(ws, _Rows(rows), active.active_profile(ws), functions={"src/mod_04.c": ["op_a", "op_b"]},  # type: ignore[arg-type]
+                              manifest={"tools": {}}, inventory=[{"path": "src/mod_04.c", "is_header": False}])
+    assert "PV-0004" in {d["pv_id"] for d in result["dismissed"]} and result["counts"]["ai_contradicted"] == 0
+    english = conclusion.build(ws, _Rows([rows[0], {**rows[1], "origin": "ai", "tools": ["ai"]}]),  # type: ignore[arg-type]
+                               active.active_profile(ws), functions={"src/mod_04.c": ["op_a"]}, manifest={"tools": {}},
+                               inventory=[{"path": "src/mod_04.c", "is_header": False}], lang="en")
+    assert "was ruled out by the AI review, which contradicts this confirmation" in english["risks"][0]["basis"]
+
+
 def test_a_full_review_reads_a_function_even_where_a_tool_alarmed(workspace: Workspace) -> None:
     """a.c::copy carries a tool alarm in a memory family; the normal plan leaves the memory lens to T1,
     the full plan still reads it -- the look that finds what the alarm was not about."""

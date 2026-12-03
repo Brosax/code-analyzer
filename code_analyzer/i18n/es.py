@@ -154,6 +154,8 @@ ES: dict[str, Any] = {
     "栈上分配的大小没有上限": "Reserva en la pila sin límite",
     "给栈上分配的长度加上限，或改用固定大小的缓冲区。": "Poner un límite a la reserva en la pila, o usar un búfer de tamaño fijo.",
     "其他编码规范提示": "Otras indicaciones de estilo de código",
+    "{n} 条工具告警被 AI 复核判为不成立，但同一函数里同类的风险已确认成立；两次判断不一致，这些告警没有排除，已并入那条风险，请评估员确认。": "{n} alerta(s) de herramienta que la revisión de IA descartó aunque un riesgo del mismo tipo en la misma función está confirmado; las dos respuestas no coinciden, así que esas alertas no se descartaron sino que se integraron en ese riesgo para que lo decida el evaluador.",
+    "同一处 {tools} 的告警（第 {line} 行，{pv}）被 AI 复核判为不成立，与本条的确认不一致，请评估员确认": "la alerta de {tools} en este punto (línea {line}, {pv}) fue descartada por la revisión de IA, lo que contradice esta confirmación; decide el evaluador",
     "同一处另有 {n} 条同类告警（{tools}，第 {lines} 行）": "{n} alerta(s) más del mismo tipo en este punto ({tools}, línea {lines})",
     "这个工具解析不了这段代码": "la herramienta no puede analizar este código",
     "已自动给 {tool} 补上构建上下文": "Contexto de compilación de {tool} completado automáticamente",

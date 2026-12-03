@@ -152,6 +152,8 @@ EN: dict[str, Any] = {
     "栈上分配的大小没有上限": "Unbounded stack allocation",
     "给栈上分配的长度加上限，或改用固定大小的缓冲区。": "Put an upper bound on the stack allocation, or use a fixed-size buffer.",
     "其他编码规范提示": "Other coding-style hints",
+    "{n} 条工具告警被 AI 复核判为不成立，但同一函数里同类的风险已确认成立；两次判断不一致，这些告警没有排除，已并入那条风险，请评估员确认。": "{n} tool alert(s) the AI review ruled out although a risk of the same kind in the same function is confirmed; the two answers disagree, so these alerts were not dismissed but folded into that risk for the evaluator to settle.",
+    "同一处 {tools} 的告警（第 {line} 行，{pv}）被 AI 复核判为不成立，与本条的确认不一致，请评估员确认": "the {tools} alert at this place (line {line}, {pv}) was ruled out by the AI review, which contradicts this confirmation; the evaluator decides",
     "同一处另有 {n} 条同类告警（{tools}，第 {lines} 行）": "{n} more alert(s) of the same kind at this place ({tools}, line {lines})",
     "这个工具解析不了这段代码": "the tool cannot parse this code",
     "已自动给 {tool} 补上构建上下文": "Build context for {tool} filled in automatically",

@@ -7,7 +7,10 @@ list entry lands in exactly one of
 
     risks       listed entries at or above the profile's list threshold -- including a top-level
                 entry that only the AI ruled out, which stays here marked "disputed"
-    dismissed   listed entries an analyst ruled out, or the AI did when below the top level
+    dismissed   listed entries an analyst ruled out, or the AI did when below the top level -- unless a
+                confirmed risk of the same kind sits in the same function: then the AI said both "there is
+                such a defect here" and "this tool's report of it is wrong", and the entry is folded into
+                that risk with the contradiction named, not dropped
     improve     everything below the threshold, grouped by kind
 
 and every source file lands in exactly one state:
@@ -226,6 +229,10 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
             if verdict == "UNCERTAIN":
                 uncertain_on[str(row["path"])] += 1
     risks = _merge_same(risks, lang)
+    dismissed, contradicted = _fold_contradicted(risks, dismissed, lang)
+    for item in contradicted:
+        if item["level"] != "low":          # counted above only when it was at the list's level
+            ai_ruled_out[item["path"]] -= 1
     unbuilt_n = _mark_unbuilt(code, [*risks, *dismissed], lang)
     risks.sort(key=lambda r: (_BUCKET_ORDER[r["level"]], _VERDICT_ORDER.get(r["verdict"], 2), -r["priority"],
                               r["path"], r["line"]))
@@ -234,6 +241,9 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
     parts, other = _parts(workspace, reviews, functions, manifest, inventory, open_on, ai_ruled_out, ai_ran, lang)
     states = Counter(part["state"] for part in parts)
     notes = _notes(workspace, store, manifest, reviews, ai_ran, lang)
+    if contradicted:
+        notes.append(tr(lang, "{n} 条工具告警被 AI 复核判为不成立，但同一函数里同类的风险已确认成立；两次判断不一致，"
+                              "这些告警没有排除，已并入那条风险，请评估员确认。", n=len(contradicted)))
     if unbuilt_n:
         notes.append(tr(lang, "{n} 条风险所在的头文件没有被任何翻译单元包含（见各条的“构建”一行）。这是程序读 #include 得出的"
                               "事实，不是判定：这些条目仍在清单里。", n=unbuilt_n))
@@ -252,6 +262,7 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
               "medium": sum(1 for r in risks if r["level"] == "medium"),
               "unrated": sum(1 for r in risks if r["level"] == "unrated"),
               "dismissed_by_ai": sum(1 for d in dismissed if d["dismissed_by"] == "ai"),
+              "ai_contradicted": len(contradicted),
               "dismissed_by_analyst": sum(1 for d in dismissed if d["dismissed_by"] == "analyst"),
               "clear": states["clear"], "partial": states["partial"], "tools_only": states["tools_only"],
               "unchecked": states["unchecked"] + sum(o["count"] for o in other if o["kind"] == "binary"),
@@ -341,6 +352,42 @@ def _merge_same(risks: list[dict[str, Any]], lang: str) -> list[dict[str, Any]]:
         elif id(risk) not in gone:
             merged.append(risk)
     return [*merged, *alone]
+
+
+def _settled(risk: dict[str, Any]) -> bool:
+    """A risk the AI (or a person) confirmed: not merely listed, not disputed, not left to a person."""
+    return not risk["disputed"] and not risk["opposed"] and (
+        risk["verdict"] in ("CONFIRMED", "LIKELY") or risk["origin"] == "ai" or risk.get("decided") == "confirmed")
+
+
+def _fold_contradicted(risks: list[dict[str, Any]], dismissed: list[dict[str, Any]],
+                       lang: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Fold each tool entry only the AI ruled out into a confirmed risk of the same kind in the same function.
+
+    Seen on fw-sample (2026-12-03): splint's leak in op_a (PV-0046) came back FALSE_POSITIVE with a rationale
+    that says the memory is never freed, while the AI's own look at op_a found that leak and its second look
+    confirmed it (PV-0278) -- the page said "not a defect" and "a defect" about one leak.  The place is the
+    one ``_merge_same`` uses (function, or the line at file scope, and the kind).  An analyst's dismissal
+    stands.  Returns (what stays dismissed, what was folded)."""
+    by_place: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for risk in risks:
+        if _settled(risk):
+            by_place.setdefault((risk["path"], risk["function"] or str(risk["line"]), risk["title"]), risk)
+    kept, folded = [], []
+    for item in dismissed:
+        risk = by_place.get((item["path"], item["function"] or str(item["line"]), item["title"]))
+        if item["dismissed_by"] != "ai" or risk is None:
+            kept.append(item)
+            continue
+        risk["also"].append({"pv_id": item["pv_id"], "line": item["line"], "tools": item["tools"],
+                             "verdict": item["verdict"], "origin": item["origin"], "title": item["title"],
+                             "contradicted": True})
+        risk["basis"] += tr(lang, "；") + tr(lang, "同一处 {tools} 的告警（第 {line} 行，{pv}）被 AI 复核判为不成立，"
+                                                   "与本条的确认不一致，请评估员确认",
+                                          tools=join(lang, item["tools"]) or tr(lang, "工具"), line=item["line"],
+                                          pv=item["pv_id"])
+        folded.append(item)
+    return kept, folded
 
 
 def _fold(members: list[dict[str, Any]], lang: str, *, kinds: bool = False) -> dict[str, Any]:
