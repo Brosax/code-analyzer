@@ -157,6 +157,35 @@ def test_gccs_possibly_null_joins_the_other_tools_null_dereference(tmp_path: Pat
     assert other.family == "CWE-690"
 
 
+def test_splints_out_of_bounds_read_of_a_bad_pointer_joins_the_defect_on_its_line(tmp_path: Path) -> None:
+    # fw-sample (2026-12-03): mod_04 `printIntLine(*data)` (data never set), mod_06/07 `data[0]` and `*data`
+    # (data is NULL), mod_02 `data[i]` (half the array never written): splint called each "possible out-of-bounds
+    # read" and the page listed it as a second risk, "buffer", beside the real defect on the same line.
+    root = write_source(tmp_path / "src")
+    uninit = [row(6, "-Wanalyzer-use-of-uninitialized-value", tool="gcc", level="warning", cwe="CWE-457"),
+              row(6, "boundsread", tool="splint", level="unmapped", message="Possible out-of-bounds read: *data")]
+    [merged] = cluster(uninit, root)
+    assert merged.tools == {"gcc", "splint"} and merged.family == "uninitialized"
+    null = [row(5, "nullPointer", cwe="CWE-476"),
+            row(5, "likelyboundsread", tool="splint", level="unmapped", message="Likely out-of-bounds read: data[0]")]
+    [merged] = cluster(null, root)
+    assert merged.family == "null-dereference" and merged.tools == {"cppcheck", "splint"}
+    # the AI's own finding on that line counts as much as a tool's
+    ai = {**row(4, "ai-uninitialized", tool="ai"), "engine": "llm", "category": "uninitialized"}
+    [merged] = cluster([ai, row(4, "boundsread", tool="splint", level="unmapped", message="Possible out-of-bounds read: data[i]")], root)
+    assert merged.family == "uninitialized"
+    # with nothing else on its line, or a real overflow there, it is the buffer read it says it is
+    [alone] = cluster([row(6, "boundsread", tool="splint", level="unmapped", message="Possible out-of-bounds read: tmp[4]")], root)
+    assert alone.family == "buffer"
+    overflow = [row(4, "FF1001", tool="flawfinder", level="warning", cwe="CWE-120"),
+                row(4, "boundsread", tool="splint", level="unmapped", message="Possible out-of-bounds read: src")]
+    [merged] = cluster(overflow, root)
+    assert merged.family == "buffer" and merged.tools == {"flawfinder", "splint"}
+    # a line one away is another statement: it does not join
+    assert len(cluster([row(5, "nullPointer", cwe="CWE-476"),
+                        row(6, "likelyboundsread", tool="splint", level="unmapped", message="x")], root)) == 2
+
+
 def test_outside_functions_rows_cluster_within_three_lines(tmp_path: Path) -> None:
     root = write_source(tmp_path / "src", "\n".join(f"int g{i} = {i};" for i in range(20)) + "\n")
     clusters = cluster([row(2), row(4), row(12), row(13)], root)

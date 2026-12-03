@@ -73,6 +73,30 @@ GCC_DEFECT_RULES = {
 _DEFECT_RULES = {"splint": SPLINT_DEFECT_RULES, "gcc": GCC_DEFECT_RULES}
 
 
+# Splint says "possible out-of-bounds read" (boundsread / likelyboundsread) whenever it cannot prove a pointer
+# readable: a dereference of an uninitialised or NULL pointer comes out as a buffer read.  On fw-sample that
+# was the same defect a second time, filed under "buffer" beside the other tools' NULL dereference or
+# uninitialised read on the same line -- four extra risks.  Such a row joins the defect another engine names
+# on its line; with none there, it stays the buffer read it says it is.
+SPLINT_POINTER_READS = frozenset({"boundsread", "likelyboundsread"})
+POINTER_FAMILIES = ("null-dereference", "uninitialized", "use-after-free", "lifetime")
+
+
+def _join_pointer_reads(rows: list[dict[str, Any]]) -> None:
+    on_line: dict[tuple[str, int], set[str]] = defaultdict(set)
+    for row in rows:
+        if row.get("view_class") == "finding" and row.get("family") in POINTER_FAMILIES:
+            on_line[(str(row["canonical_path"]), line_number(row))].add(str(row["family"]))
+    for row in rows:
+        if row.get("tool") == "splint" and row.get("rule_id") in SPLINT_POINTER_READS \
+                and row.get("view_class") == "finding":
+            there = on_line.get((str(row["canonical_path"]), line_number(row)), set())
+            family = next((f for f in POINTER_FAMILIES if f in there), "")
+            if family:
+                row["family"] = family
+                row["family_from"] = "same-line"
+
+
 def _rule_family(row: dict[str, Any]) -> str:
     """The family a tool's rule names outright (splint, GCC), or ""."""
     return _DEFECT_RULES.get(str(row.get("tool") or ""), {}).get(str(row.get("rule_id") or ""), "")
@@ -84,7 +108,8 @@ def family_of(row: dict[str, Any]) -> str:
 
 def clustering_rule(row: dict[str, Any], family: str) -> str:
     """The rule a row must share with its cluster, or "" when its family correlates across rules."""
-    anchored = bool(row.get("cwe")) or row.get("engine") == "llm" or _rule_family(row) == family != ""
+    anchored = bool(row.get("cwe")) or row.get("engine") == "llm" or _rule_family(row) == family != "" \
+        or row.get("family_from") == "same-line"
     return "" if family in CORRELATING_FAMILIES and anchored else str(row.get("rule_id") or "")
 
 
@@ -159,17 +184,22 @@ def cluster(rows: Iterable[dict[str, Any]], root: Path, *, gap: int = CLUSTER_GA
     """Cluster the ``finding``-class rows; annotate every row with its function, family and cluster."""
     source = lines or SourceLines(root)
     groups: dict[tuple[str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
+    rows = list(rows)
     for row in rows:
         path = str(row["canonical_path"])
         line = line_number(row)
         row["family"] = family_of(row)
+        row.pop("family_from", None)
         # Never read outside the scanned tree: a system header is not evidence here.
         tree = row.get("view_class") != "out_of_tree"
         row["function"] = source.function_at(path, line) if tree else ""
         row["line_text_sha"] = source.line_text_sha(path, line) if tree else ""
+    _join_pointer_reads(rows)
+    for row in rows:
         if row.get("view_class") != "finding":
             continue
-        groups[(path, row["function"], row["family"], clustering_rule(row, row["family"]))].append(row)
+        groups[(str(row["canonical_path"]), row["function"], row["family"],
+                clustering_rule(row, row["family"]))].append(row)
     clusters: list[Cluster] = []
     seen: dict[str, int] = defaultdict(int)
     for (path, function, family, rule), members in sorted(groups.items()):
