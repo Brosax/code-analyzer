@@ -29,6 +29,7 @@ from ..evidence.store import Store
 from ..evidence.workspace import Workspace
 from ..sesip import active
 from ..sesip.profile import STRONG_SFR_BASES, parse_profile
+from ..tools import TOOL_NAMES
 from .codecs import data_block, finding_text
 from .toolspec import BY_NAME
 
@@ -205,10 +206,10 @@ def _run_tools(ctx: ToolContext, args: dict[str, Any]) -> Result:
     if scope not in ("all", "toe"):
         return Result("run_tools currently runs on the whole tree ('all'); a narrower scope is not available yet",
                       error=True)
-    tools = [t for t in args.get("tools") or [] if t in ("cppcheck", "flawfinder", "splint")] or None
+    tools = [t for t in args.get("tools") or [] if t in TOOL_NAMES] or None
     job = ctx.services.run_tools(ctx.workspace, tools)
     summary = job.summary() if hasattr(job, "summary") else dict(job)
-    return Result(f"started {summary['id']} ({', '.join(tools or ['cppcheck', 'flawfinder', 'splint'])})",
+    return Result(f"started {summary['id']} ({', '.join(tools or TOOL_NAMES)})",
                   card={"kind": "job", "job": summary})
 
 

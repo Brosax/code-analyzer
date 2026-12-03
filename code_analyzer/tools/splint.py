@@ -623,4 +623,5 @@ ADAPTER = Adapter(
     apt_package="splint",
     rerun=_rerun,
     reconfigurable=reconfigurable,
+    translation_units=True,
 )

@@ -12,7 +12,7 @@ from .errors import UserError
 from .includes import scan_includes
 from .inventory import Discovery, discover, scope_summary
 from .llm.doctor import endpoint_reachable
-from .tools import TOOL_NAMES
+from .tools import TOOL_NAMES, configured_executable
 
 LLM_PROBE_SECONDS = 15.0
 # Above this share of quoted includes the tree cannot satisfy, Splint's
@@ -88,7 +88,7 @@ def run_preflight(source: Path, config: dict[str, Any], *, probe_tools: bool = T
     tool_results: dict[str, dict[str, Any]] = {}
     if probe_tools:
         for name in selected:
-            result = probe_tool(name, checked["tools"][name]["executable"])
+            result = probe_tool(name, configured_executable(name, checked))
             tool_results[name] = result
             if result["status"] != "compatible":
                 issues.append(PreflightIssue("warning", f"tools.{name}.executable", f"{name}: {result['status']}"))

@@ -12,13 +12,13 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .tools import TOOL_NAMES, adapter
+from .tools import TOOL_NAMES, adapter, configured_executable
 
 
 def probe_all(config: dict[str, Any]) -> dict[str, Any]:
     result: dict[str, Any] = {"analyzer_version": __version__, "python": _python_probe(), "platform": _platform_probe(), "tools": {}}
     for name in TOOL_NAMES:
-        result["tools"][name] = probe_tool(name, config["tools"][name]["executable"])
+        result["tools"][name] = probe_tool(name, configured_executable(name, config))
     result["ok"] = result["python"]["ok"] and all(
         not config["tools"][name]["enabled"] or result["tools"][name]["status"] == "compatible"
         for name in result["tools"]

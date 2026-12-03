@@ -75,6 +75,7 @@ from ..sesip.coverage import coverage
 from ..sesip.diff import compare
 from ..sesip.profile import BUILTINS
 from ..settings import Settings, home, load_settings
+from ..tools import TOOL_NAMES
 from . import upload
 from .blocks import blocks
 
@@ -394,14 +395,17 @@ class App:
             job.call_id = outcome.call_id
             if job.token.is_cancelled() or outcome.exit_code == 130:
                 return outcome.exit_code
-            # Splint needs include paths a bare upload does not carry; give it the ones the tree proves.
-            try:
-                fixed = buildctx_job.auto(workspace, by="upload (quick review)", progress=log,
-                                          cancelled=job.token.is_cancelled)
-                for item in fixed:
-                    log(f"{item['tool']}: analysis reached {item['reached_before']} -> {item['reached_after']} file(s)")
-            except (UserError, OSError, ValueError, KeyError) as error:
-                log(f"build context: automatic patch skipped ({error})")
+            # Splint and GCC need include paths a bare upload does not carry; give them the ones the tree
+            # proves.  A patch for one re-runs the other's failed units too (buildctx_job.follow), so the
+            # second pass only adds what the first tool never needed.
+            for tool in ("splint", "gcc"):
+                try:
+                    fixed = buildctx_job.auto(workspace, tool=tool, by="upload (quick review)", progress=log,
+                                              cancelled=job.token.is_cancelled)
+                    for item in [*fixed, *(f for outcome in fixed for f in outcome.get("followed") or [])]:
+                        log(f"{item['tool']}: analysis reached {item['reached_before']} -> {item['reached_after']} file(s)")
+                except (UserError, OSError, ValueError, KeyError) as error:
+                    log(f"build context: automatic patch for {tool} skipped ({error})")
             available, reason = self.agent_available()
             if available and not workspace.evaluation.get("model_pin"):
                 available, reason = False, "the model host could not be pinned when the code was uploaded"
@@ -952,7 +956,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
         def post_run_tools(self, evaluation: str) -> None:
             body = self._json_body()
             workspace = app.workspace(evaluation)
-            tools = [t for t in body.get("tools") or [] if t in ("cppcheck", "flawfinder", "splint")]
+            tools = [t for t in body.get("tools") or [] if t in TOOL_NAMES]
             try:
                 job = app.run_tools(workspace, tools)
             except UserError as error:

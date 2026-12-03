@@ -29,6 +29,7 @@ from code_analyzer.llm import scan as llm_scan
 from code_analyzer.persist import jsonl_bytes
 from code_analyzer.runner import _finish_interrupted, _running_state
 from code_analyzer.sanitize import EVENT_LOG_REASON
+from code_analyzer.tools import TOOL_NAMES
 
 
 def _source(tmp_path: Path) -> Path:
@@ -65,7 +66,7 @@ def _config(source: Path, tmp_path: Path, tools: dict[str, Path], **run: Any) ->
         "build": {"compile_database_mode": "disabled"},
         "tools": {
             name: {"enabled": name in tools, **({"executable": str(tools[name])} if name in tools else {})}
-            for name in ("cppcheck", "flawfinder", "splint")
+            for name in TOOL_NAMES
         },
     })
 

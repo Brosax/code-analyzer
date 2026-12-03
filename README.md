@@ -2,7 +2,7 @@
 
 `code-analyzer` is a Python 3.11+ command-line runner for evidence-first C/C++
 static analysis on WSL. One invocation discovers and hashes source files, runs
-Cppcheck, Flawfinder, and Splint — and, when enabled, LLM specialist scanners
+Cppcheck, Flawfinder, Splint and GCC's `-fanalyzer` — and, when enabled, LLM specialist scanners
 that review the same code independently — retains their native reports,
 writes a versioned JSON manifest, a non-authoritative normalized review, a
 complete offline dashboard, and a path-redacted ZIP.
@@ -29,7 +29,7 @@ code-analyzer doctor --json
 Doctor reports missing executables or capabilities and prints Ubuntu 24.04 apt
 guidance, but never runs installation commands.
 
-The three analyzers are not interchangeable with any version of themselves —
+The four analyzers are not interchangeable with any version of themselves —
 the runner drives them through a fixed argv contract and rejects a build that
 cannot honour it:
 
@@ -38,6 +38,7 @@ cannot honour it:
 | Cppcheck | **2.11** | `--check-level` and `--checkers-report` do not exist before it; 1.90, still shipped by Ubuntu 20.04, is rejected |
 | Flawfinder | **2.0.19** | `--sarif` was added there; 2.0.10, still shipped by Ubuntu 20.04, is rejected |
 | Splint | 3.1.2 | The final release (2018); there is nothing newer to require |
+| GCC (`-fanalyzer`) | **13** | `-fdiagnostics-format=sarif-stderr` arrived there; 9.4, Ubuntu 20.04's `gcc`, has no `-fanalyzer` at all and is rejected |
 
 Older distributions carry versions below these. Neither tool needs root to
 replace: `uv tool install flawfinder` (or `pip install --user flawfinder`)
@@ -46,6 +47,22 @@ with `cmake -DCMAKE_INSTALL_PREFIX=$HOME/.local`. Doctor decides compatibility
 by running each tool over a canary rather than by reading its `--help`, so a
 build that implements an option without advertising it is accepted — and said
 to be, on the line beneath.
+
+GCC's analyzer is a pass of the compiler, so a C file is analysed only when it
+compiles: like Splint, a unit that stops at a missing header counts as not
+analysed, and the build-context patch that gives Splint an include directory
+re-runs GCC's failed units under it too. Any GCC 13 or newer will do,
+including a cross compiler. Where the host's `gcc` is older, point
+`settings.toml` at another one without touching any evaluation:
+
+```toml
+[analyzers]
+gcc = "arm-none-eabi-gcc"
+```
+
+The override applies only while a configuration leaves the executable at its
+default `gcc`. On Ubuntu 24.04 `sudo apt install gcc libc6-dev` is enough; the
+analyzer is C only.
 
 ## Talking to it
 
@@ -349,6 +366,12 @@ tu_timeout_seconds = 60
 total_timeout_seconds = 14400
 scope = "auto"
 jobs = 1
+heartbeat_seconds = 10
+
+[tools.gcc]
+tu_timeout_seconds = 120
+total_timeout_seconds = 14400
+jobs = 4
 heartbeat_seconds = 10
 ```
 

@@ -339,7 +339,7 @@ def test_a_run_is_a_collapsible_block_that_expands_to_the_flow_diagram(tmp_path:
             body = widget.body.render().plain
             # The fan-out the old run view drew, in the block, plus the bars.
             assert "发现" in body and "cppcheck" in body
-            assert "静态分析" in body and "1/3 工具" in body
+            assert "静态分析" in body and "1/4 工具" in body
             assert "█" in body and "░" in body
 
     asyncio.run(exercise())

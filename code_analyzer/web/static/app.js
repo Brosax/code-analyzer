@@ -105,7 +105,7 @@ const DEPTH = { quick: '只核实清单条目（T1）', normal: '核实条目 + 
 const JOB_STATUS = { running: '运行中', finished: '已完成', failed: '失败', stopped: '已停止' };
 const WHY = { level: '等级', strong_sfr: '强 SFR 关联', tsfi_near: '靠近 TSFI', security_family: '安全相关缺陷族',
   engines_agree: '多引擎一致', build_aware: '构建感知' };
-const TOOLS = ['cppcheck', 'flawfinder', 'splint'];
+const TOOLS = ['cppcheck', 'flawfinder', 'gcc', 'splint'];
 const ROLES = { security_target: 'Security Target', test_plan: '测试计划' };
 const TABS = ['conclusion', 'list', 'evidence', 'profile', 'coverage', 'agents', 'tasks'];
 const LAST_KEY = 'code-analyzer.lastEvaluation';

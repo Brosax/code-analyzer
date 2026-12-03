@@ -140,7 +140,7 @@ def _config(tmp_path: Path, splint: Path, **splint_settings: object) -> dict:
         "build": {"compile_database_mode": "disabled"},
         "review": {"enabled": False},
         "tools": {
-            "cppcheck": {"enabled": False}, "flawfinder": {"enabled": False},
+            "cppcheck": {"enabled": False}, "flawfinder": {"enabled": False}, "gcc": {"enabled": False},
             "splint": {"executable": str(splint), "jobs": 1, **splint_settings},
         },
     })

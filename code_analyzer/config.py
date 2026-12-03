@@ -161,6 +161,19 @@ DEFAULTS: dict[str, Any] = {
             "skip_system_headers": False,
             "system_dirs": [],
         },
+        # GCC's -fanalyzer: per translation unit like Splint, and it needs the
+        # unit to compile.  It finds what the others miss on the same code --
+        # an overflow through a pointer, a leak on one path -- at the price of
+        # a build context.  A cross compiler is a fine executable; GCC 13 is
+        # the oldest that writes SARIF.
+        "gcc": {
+            "enabled": True,
+            "executable": "gcc",
+            "tu_timeout_seconds": 120.0,
+            "total_timeout_seconds": 14400.0,
+            "jobs": 4,
+            "heartbeat_seconds": 10.0,
+        },
     },
 }
 
@@ -274,6 +287,12 @@ FIELD_REGISTRY: tuple[FieldSpec, ...] = (
     FieldSpec("tools.splint.try_to_recover", "bool", "解析错误后尝试恢复", "开启后传 +trytorecover。", advanced=True),
     FieldSpec("tools.splint.skip_system_headers", "bool", "跳过系统头文件", "开启后传 -skipsysheaders。", advanced=True),
     FieldSpec("tools.splint.system_dirs", "path_list", "系统目录", "传给 -systemdirs 的目录列表；留空沿用 Splint 默认 /usr/include。", advanced=True),
+    FieldSpec("tools.gcc.enabled", "bool", "启用 GCC 分析器", "用 gcc -fanalyzer 逐个编译 C 文件；需要 GCC 13 或更新。"),
+    FieldSpec("tools.gcc.executable", "string", "GCC 可执行文件", "命令名或绝对路径；交叉编译器（如 arm-none-eabi-gcc）也可以。", advanced=True),
+    FieldSpec("tools.gcc.tu_timeout_seconds", "float", "GCC 单元超时", "每个翻译单元的超时秒数。", minimum=0.001, advanced=True),
+    FieldSpec("tools.gcc.total_timeout_seconds", "float", "GCC 总超时", "全部翻译单元共享的总预算。", minimum=0.001, advanced=True),
+    FieldSpec("tools.gcc.jobs", "int", "GCC 并发数", "并发翻译单元数量。", minimum=1),
+    FieldSpec("tools.gcc.heartbeat_seconds", "float", "GCC 心跳", "长任务状态刷新间隔。", minimum=0.001, advanced=True),
 )
 
 FIELD_BY_PATH = {field.path: field for field in FIELD_REGISTRY}
@@ -297,6 +316,7 @@ _ALLOWED = {
     "tools.cppcheck": set(DEFAULTS["tools"]["cppcheck"]),
     "tools.flawfinder": set(DEFAULTS["tools"]["flawfinder"]),
     "tools.splint": set(DEFAULTS["tools"]["splint"]),
+    "tools.gcc": set(DEFAULTS["tools"]["gcc"]),
 }
 
 
@@ -529,6 +549,7 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
     for key in ("report_reserved_names", "try_to_recover", "skip_system_headers"):
         _expect(splint[key], bool, f"tools.splint.{key}")
     _string_list(splint["system_dirs"], "tools.splint.system_dirs")
+    _positive_int(tools["gcc"]["jobs"], "tools.gcc.jobs")
     run["output_root"] = str(_absolute(run["output_root"], Path.cwd()))
     if run["events_file"]:
         run["events_file"] = str(_absolute(run["events_file"], Path.cwd()))

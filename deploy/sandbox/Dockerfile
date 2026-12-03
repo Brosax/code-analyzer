@@ -4,10 +4,11 @@
 # (Caddyfile), which forwards /litellm/* to the model gateway and nothing else.
 FROM ubuntu:24.04
 
-# cppcheck 2.13.0 and splint 3.1.2 from Ubuntu 24.04 (the versions the host uses); socat joins
-# the loopback ports inside the container to the bridge's unix sockets.
+# cppcheck 2.13.0 and splint 3.1.2 from Ubuntu 24.04 (the versions the host uses); gcc 13 for
+# -fanalyzer, with libc6-dev because --no-install-recommends leaves out the C library headers every
+# upload includes; socat joins the loopback ports inside the container to the bridge's unix sockets.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends python3 python3-venv cppcheck splint socat \
+ && apt-get install -y --no-install-recommends python3 python3-venv cppcheck splint gcc libc6-dev socat \
  && rm -rf /var/lib/apt/lists/*
 
 COPY pyproject.toml README.md LICENSE /src/

@@ -132,7 +132,7 @@ def _config(tmp_path: Path, source: Path, *, export: bool = False, valid: bool =
         "run": {"output_root": str(tmp_path / "reports"), "shareable_export": export},
         "tools": {
             "cppcheck": {"enabled": True, "executable": str(_cppcheck(tmp_path, valid=valid))},
-            "flawfinder": {"enabled": False}, "splint": {"enabled": False},
+            "flawfinder": {"enabled": False}, "splint": {"enabled": False}, "gcc": {"enabled": False},
         },
         "build": {"compile_database_mode": "disabled"},
     })

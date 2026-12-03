@@ -144,3 +144,12 @@ class Adapter:
     # cannot be reconfigured leaves ``rerun`` None and reports no units.
     rerun: Callable[[str, "RunContext", Sequence[str]], dict[str, Any]] | None = None
     reconfigurable: Callable[[dict[str, Any]], list[str]] = lambda _record: []
+    # Which input files have a failed unit that the given build context would
+    # now run with different flags: ``stale(record, source, run_dir,
+    # inventory, compile database entries, config)``.  None for an adapter
+    # that cannot tell, which is then never re-run on another tool's patch.
+    stale: Callable[..., list[str]] | None = None
+    # One unit per C file: coverage is counted in translation units, and a
+    # unit says whether the analysis itself was reached (a valid report of
+    # a failed preprocessing is not an analysis).
+    translation_units: bool = False

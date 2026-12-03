@@ -150,13 +150,13 @@ def test_cli_dirty_c_exit_semantics_and_private_export(tmp_path: Path) -> None:
     completed = run_cli("analyze", source, "--config", config, "--output-root", output, "--no-compile-db")
     assert completed.returncode == 0, completed.stderr
     assert "[code-analyzer] inventory ready: 1 files" in completed.stderr
-    assert "tool 1/3 cppcheck: unit 1/1 fallback: scanning 1 files" in completed.stderr
+    assert "tool 1/4 cppcheck: unit 1/1 fallback: scanning 1 files" in completed.stderr
     assert "shareable export completed" in completed.stderr
     assert "run finished: status complete, exit code 0" in completed.stderr
     run_dir = Path(completed.stdout.strip())
     manifest = json.loads((run_dir / "manifest.json").read_text())
     assert manifest["status"] == "complete"
-    assert {name: item["status"] for name, item in manifest["tools"].items()} == {"cppcheck": "completed", "flawfinder": "completed", "splint": "completed"}
+    assert {name: item["status"] for name, item in manifest["tools"].items()} == {"cppcheck": "completed", "flawfinder": "completed", "gcc": "completed", "splint": "completed"}
     cpp_unit = manifest["tools"]["cppcheck"]["units"][0]
     assert cpp_unit["process"]["exit_code"] == 0
     assert "<?xml" not in (run_dir / "tools/cppcheck/fallback/stderr.raw").read_text()

@@ -13,6 +13,7 @@ that would reach it.
 """
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -75,3 +76,32 @@ def provider_lane_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
     a closed endpoint -- but they need ``gate`` to get past the env switch.
     """
     monkeypatch.delenv("CODE_ANALYZER_NO_MODEL", raising=False)
+
+
+# A compiler that analyses nothing and says so in valid SARIF.  `gcc` is the one analyzer every
+# machine already has in some version: 9 on the development host (too old, the run would be partial),
+# 13 on CI (it would really compile the fixtures), none in a slim container.  With this first on PATH
+# the suite means the same thing on all three; the tests about GCC itself name their own executable.
+FAKE_GCC = """#!/bin/sh
+case "$1" in
+  --version) echo "gcc (test double) 13.2.0"; exit 0 ;;
+  --help) echo "Usage: gcc [options] file... -fanalyzer -fdiagnostics-format=sarif-stderr"; exit 0 ;;
+esac
+printf '%s\\n' '{"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "GNU C17", "rules": []}}, "results": []}]}' >&2
+"""
+
+
+@pytest.fixture(scope="session")
+def fake_gcc_directory(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    directory = tmp_path_factory.mktemp("fake-gcc")
+    script = directory / "gcc"
+    script.write_text(FAKE_GCC, encoding="utf-8")
+    script.chmod(0o755)
+    return directory
+
+
+@pytest.fixture(autouse=True)
+def fake_gcc(monkeypatch: pytest.MonkeyPatch, fake_gcc_directory: Path) -> Path:
+    """Every run in the suite finds the same `gcc`, whatever the machine has installed."""
+    monkeypatch.setenv("PATH", f"{fake_gcc_directory}{os.pathsep}{os.environ.get('PATH', '')}")
+    return fake_gcc_directory / "gcc"

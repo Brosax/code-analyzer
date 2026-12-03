@@ -9,6 +9,7 @@ from code_analyzer.config import load_config
 from code_analyzer.doctor import probe_all, probe_tool
 from code_analyzer.grading import UNMAPPED_REVIEW_LEVEL, reference_review_level
 from code_analyzer.preflight import _field_from_error, run_preflight
+from code_analyzer.tools import TOOL_NAMES
 
 CPPCHECK_HELP = (
     "--xml-version --output-file --project --file-list --check-level "
@@ -108,7 +109,7 @@ def test_preflight_reports_tool_selection_and_output_root_errors(tmp_path: Path)
     (source / "main.c").write_text("int main(void){return 0;}\n", encoding="utf-8")
     config = load_config(source, None, {
         "run": {"output_root": str(source)},
-        "tools": {name: {"enabled": False} for name in ("cppcheck", "flawfinder", "splint")},
+        "tools": {name: {"enabled": False} for name in TOOL_NAMES},
         "build": {"compile_database_mode": "disabled"},
     })
     result = run_preflight(source, config, probe_tools=False)

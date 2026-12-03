@@ -24,6 +24,7 @@ than a silently ignored typo: with only eleven keys, every one of them matters.
     cppcheck = ""
     flawfinder = ""
     splint = ""
+    gcc = ""                    # a GCC 13 or newer, e.g. "arm-none-eabi-gcc" where the host's gcc is older
 """
 from __future__ import annotations
 
@@ -38,7 +39,7 @@ from .errors import UserError
 
 HOME_ENV = "CODE_ANALYZER_HOME"
 SETTINGS_FILE = "settings.toml"
-ANALYZERS = ("cppcheck", "flawfinder", "splint")
+ANALYZERS = ("cppcheck", "flawfinder", "gcc", "splint")
 
 DEFAULT_LOCAL_ENDPOINT = "http://192.168.5.10:11434/v1"
 DEFAULT_LOCAL_MODEL = "qwen3.8:27b"

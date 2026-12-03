@@ -760,6 +760,14 @@ mode = "weak"                 # weak | standard | checks | strict
 report_reserved_names = true
 try_to_recover = true
 skip_system_headers = true
+
+[tools.gcc]                   # gcc -fanalyzer，逐个 C 文件编译；需要 GCC 13 或更新
+enabled = true
+executable = "gcc"            # 交叉编译器也行，如 "arm-none-eabi-gcc"
+tu_timeout_seconds = 120
+total_timeout_seconds = 14400
+jobs = 4
+heartbeat_seconds = 10
 ```
 
 配置优先级是：内建默认值、小于 `SOURCE/.code-analyzer.toml`、小于显式

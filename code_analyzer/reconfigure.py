@@ -31,7 +31,14 @@ from .control import Decision, DecisionRequest, RunControl
 from .errors import UserError
 from .includes import include_index
 from .llm import configure
-from .tools import TOOL_NAMES, CompileDatabase, OutputBudget, RunContext, adapter
+from .tools import (
+    TOOL_NAMES,
+    CompileDatabase,
+    OutputBudget,
+    RunContext,
+    adapter,
+    configured_executable,
+)
 from .tools.common import merge_attempt
 
 Emit = Callable[..., None]
@@ -319,13 +326,13 @@ def run_tools_resume(
         if declared.rerun is None:
             continue
         record = manifest["tools"][name]
-        executable = str(record.get("executable") or config["tools"][name]["executable"])
+        executable = str(record.get("executable") or configured_executable(name, config))
         resolved = shutil.which(executable)
         if not resolved:
             raise UserError(f"{name}: executable not found: {executable}")
         resolved_tools[name] = (resolved, _version(name, resolved))
     if not resolved_tools:
-        raise UserError("no reconfigurable tool in this run (splint or cppcheck)")
+        raise UserError("no reconfigurable tool in this run (splint, cppcheck or gcc)")
     previous = manifest.get("build_context") if isinstance(manifest.get("build_context"), dict) else {}
     previous_rounds = [dict(item) for item in previous.get("rounds") or [] if isinstance(item, dict)]
     first_round = 1 + max([int(item.get("round") or 0) for item in previous_rounds] or [0])

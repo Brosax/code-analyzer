@@ -28,6 +28,7 @@ from .errors import UserError
 from .events import EVENTS_FILE, JsonlEventSink, events_file
 from .llm.profiles import third_party_warning
 from .serve import DEFAULT_PORT, serve
+from .tools import TOOL_NAMES
 
 
 def parser() -> argparse.ArgumentParser:
@@ -89,7 +90,7 @@ def parser() -> argparse.ArgumentParser:
     add_analyze_arguments(live)
     resume_tools = commands.add_parser("tools-resume", help="continue a finished run's build-context loop: diagnose, patch, re-run the failed Splint/Cppcheck units, re-derive the review")
     resume_tools.add_argument("report_directory", type=Path, metavar="REPORT_DIR")
-    resume_tools.add_argument("--tool", choices=("splint", "cppcheck"), help="only this tool (default: every reconfigurable tool in the run)")
+    resume_tools.add_argument("--tool", choices=("splint", "cppcheck", "gcc"), help="only this tool (default: every reconfigurable tool in the run)")
     resume_tools.add_argument("--build-assist", choices=("propose", "auto"), help="override the run's build.assist for this resume")
     resume_tools.add_argument("--build-assist-yes", action="store_true", help="apply the proposed patch without asking")
     assess = commands.add_parser("assess", help="validate the correlated candidates of a finished run with the LLM validator")
@@ -107,7 +108,7 @@ def parser() -> argparse.ArgumentParser:
                                             "default: the evaluation's own, or rt700-tp-v1.1 for a new one")
     evaluate.add_argument("--eval-dir", type=Path, help="evaluation directory (created if new, reused if it exists)")
     evaluate.add_argument("--buildctx", type=Path, help="a build context TOML ([build] and [tools] only)")
-    evaluate.add_argument("--tool", action="append", choices=("cppcheck", "flawfinder", "splint"),
+    evaluate.add_argument("--tool", action="append", choices=TOOL_NAMES,
                           help="run only this analyzer (repeatable)")
     evaluate_db = evaluate.add_mutually_exclusive_group()
     evaluate_db.add_argument("--compile-db", type=Path, help="an explicit compile_commands.json")

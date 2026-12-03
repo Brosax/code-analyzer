@@ -51,7 +51,7 @@ def test_the_skeleton_comes_from_the_config_and_starts_pending() -> None:
     flow = RunFlow(config)
 
     producers = [node.id for node in flow.nodes.values() if node.kind in {"static", "llm"}]
-    assert producers == ["cppcheck", "flawfinder", "llm-security", "llm-logic"]
+    assert producers == ["cppcheck", "flawfinder", "gcc", "llm-security", "llm-logic"]
     # One order for the TUI, the manifest and serve: a scanner must not appear
     # in a different place depending on which front end is looking.
     assert producers == [name for name in PRODUCER_ORDER if name in set(producers)]

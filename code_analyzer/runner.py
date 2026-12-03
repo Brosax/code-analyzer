@@ -55,7 +55,14 @@ from .runlog import RunLogger
 from .sanitize import ExportError, export_shareable
 from .sarif import build_sarif, write_sarif
 from .status import overall
-from .tools import TOOL_NAMES, CompileDatabase, OutputBudget, RunContext, adapter
+from .tools import (
+    TOOL_NAMES,
+    CompileDatabase,
+    OutputBudget,
+    RunContext,
+    adapter,
+    configured_executable,
+)
 from .tools.common import artifact_index
 
 # The whole run's share of disk for tool output.  Generous: flawfinder's native
@@ -422,7 +429,7 @@ def _analyze(
                 progress(f"{tool_prefix}: interrupted before start")
                 window.event(STATIC, finished_fraction, "tool", "interrupted", "run interrupted before tool start", tool=name)
                 continue
-            executable = config["tools"][name]["executable"]
+            executable = configured_executable(name, config)
             resolved = shutil.which(executable)
             if not resolved:
                 with manifest_lock:
@@ -845,10 +852,11 @@ def _finish_interrupted(
 
 
 def _not_requested(inventory: list[dict[str, Any]], name: str) -> dict[str, Any]:
-    total = len([item for item in inventory if Path(item["path"]).suffix == ".c"]) if name == "splint" else len(inventory)
-    metric = "tu_report_coverage" if name == "splint" else "input_coverage"
+    per_unit = adapter(name).translation_units
+    total = len([item for item in inventory if Path(item["path"]).suffix == ".c"]) if per_unit else len(inventory)
+    metric = "tu_report_coverage" if per_unit else "input_coverage"
     coverage: dict[str, Any] = {"metric": metric, "covered": 0, "total": total, "attempted": 0, "analyzed": 0, "excluded": 0, "effective_total": total, "ratio": None}
-    if name == "splint":
+    if per_unit:
         coverage.update({"analysis_reached": 0, "analysis_ratio": None})
     return {"requested": False, "status": "not_requested", "executable": None, "version": None, "units": [], "valid_reports": 0, "coverage": coverage, "unit_counts": {"planned": 0, "started": 0, "completed": 0, "failed": 0, "timed_out": 0, "unscheduled": 0}}
 

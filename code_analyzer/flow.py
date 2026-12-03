@@ -290,6 +290,9 @@ class RunFlow:
             settings = tools.get("splint") or {}
             scope = settings.get("scope", "auto")
             splint.method = f"范围 {scope} · jobs {settings.get('jobs', 1)}"
+        gcc = self.nodes.get("gcc")
+        if gcc is not None:
+            gcc.method = f"-fanalyzer · jobs {(tools.get('gcc') or {}).get('jobs', 1)}"
 
     def _seed_from_preflight(self, preflight: Any) -> None:
         """Give the discovery row content before the first event arrives."""

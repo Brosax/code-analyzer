@@ -18,12 +18,14 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+from ..tools import TOOL_NAMES
+
 EFFECTS = frozenset({"read", "record", "cpu", "gpu", "exec", "write", "egress"})
 AUTO_EFFECTS = frozenset({"read", "record", "cpu"})
 
 LEVELS = ["error", "warning", "style", "information", "unmapped"]
 STATUSES = ["open", "confirmed", "false_positive", "not_exploitable", "needs_test"]
-ANALYZERS = ["cppcheck", "flawfinder", "splint"]
+ANALYZERS = list(TOOL_NAMES)
 
 
 @dataclass(frozen=True)
@@ -90,7 +92,7 @@ SHOW = ToolSpec(
     frozenset({"read"}), "reason")
 
 RUN_TOOLS = ToolSpec(
-    "run_tools", "Run cppcheck, flawfinder and splint (CPU only) on a scope. Idempotent: an identical "
+    "run_tools", "Run cppcheck, flawfinder, splint and gcc -fanalyzer (CPU only) on a scope. Idempotent: an identical "
                  "completed run is reused. Long runs become a background job.",
     _obj({"scope": {"type": "string", "description": "'all', 'toe', a TOE module id, or a path glob"},
           "tools": {"type": "array", "items": {"type": "string", "enum": ANALYZERS}}}, ["scope"]),
@@ -100,7 +102,7 @@ BUILD_CONTEXT = ToolSpec(
     "build_context", "Diagnose why analyzers lack build context, propose a patch (include paths, defines, "
                      "stubs), or prepare a compilation database. Patches and builds wait for a human click.",
     _obj({"op": {"type": "string", "enum": ["diagnose", "patch", "compile_db"]},
-          "tool": {"type": "string", "enum": ["splint", "cppcheck"]},
+          "tool": {"type": "string", "enum": ["splint", "cppcheck", "gcc"]},
           "preset": {"type": "string"},
           "generator": {"type": "string", "enum": ["Ninja", "Unix Makefiles"]},
           "defines": {"type": "array", "items": {"type": "string"}, "maxItems": 64},

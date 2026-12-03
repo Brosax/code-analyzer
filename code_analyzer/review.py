@@ -589,6 +589,69 @@ def _parse_flawfinder_units(source: Path, run_dir: Path, tool: dict[str, Any]) -
     return findings, diagnostics
 
 
+def _parse_gcc_units(source: Path, run_dir: Path, tool: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """GCC's SARIF, unit by unit: analyzer results are findings, compiler errors are diagnostics.
+
+    The CWE is not in the message ("stack-based buffer overflow"); GCC files
+    it under the result's ``taxa``, and without it the row would not meet the
+    other tools' reports of the same defect.
+    """
+    from .tools import gcc
+
+    findings: list[dict[str, Any]] = []
+    diagnostics: list[dict[str, Any]] = []
+    for unit in tool.get("units", []):
+        report = run_dir / "tools" / "gcc" / unit["id"] / "report.sarif"
+        context = _evidence_context("gcc", unit, tool)
+        integrity = _report_integrity(unit, report, run_dir, "gcc", _validate_gcc_report, tool)
+        if integrity is not None:
+            diagnostics.append(integrity)
+            continue
+        artifact = report.relative_to(run_dir).as_posix()
+        try:
+            data = json.loads(report.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            diagnostics.append(_integrity_diagnostic("gcc", unit, report, run_dir, f"GCC SARIF parse failed: {exc}", context))
+            continue
+        for result in gcc.results_of(data):
+            message = gcc.message_of(result)
+            physical = ((result.get("locations") or [{}])[0]).get("physicalLocation", {})
+            region = physical.get("region", {}) if isinstance(physical.get("region"), dict) else {}
+            location = physical.get("artifactLocation", {}) if isinstance(physical.get("artifactLocation"), dict) else {}
+            common = {
+                "tool": "gcc", "message": message, "file": str(location.get("uri", "")),
+                "line": str(region.get("startLine", "")), "column": str(region.get("startColumn", "")),
+                "source_artifact": artifact, "evidence_context": context,
+            }
+            if gcc.is_error(result):
+                diagnostics.append({
+                    **common, "severity": "error", "fatal": True,
+                    "category": "include" if "No such file or directory" in message else "parsing",
+                })
+            elif gcc.is_finding(result):
+                cwe = next((
+                    f"CWE-{taxon['id']}" for taxon in result.get("taxa") or []
+                    if isinstance(taxon, dict) and str((taxon.get("toolComponent") or {}).get("name", "")).lower() == "cwe"
+                    and str(taxon.get("id", "")).isdigit()
+                ), "")
+                findings.append({
+                    **common, "original_severity": str(result.get("level") or "warning"), "severity_scale": "level",
+                    "rule_id": str(result.get("ruleId", "")), "cwe": cwe or _extract_cwe(message),
+                })
+    return findings, diagnostics
+
+
+def _validate_gcc_report(path: Path) -> tuple[bool, str | None]:
+    from .tools import gcc
+
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        return False, f"invalid GCC SARIF: {exc}"
+    _document, reason = gcc.validate_document(value)
+    return (True, None) if reason is None else (False, reason)
+
+
 def _flawfinder_encoding_diagnostics(
     run_dir: Path, unit: dict[str, Any], context: str
 ) -> list[dict[str, Any]]:

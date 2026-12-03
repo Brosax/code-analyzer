@@ -46,6 +46,9 @@ _SYMBOL_TABLE = "llm/index.json"
 # and raw analyzer output lines, and is still being appended to after the
 # archive is sealed.  The manifest and native reports are the record.
 EVENT_LOG_REASON = "progress log, not evidence: contains host paths and analyzer output lines"
+# GCC's raw SARIF embeds every file it analysed, whole.  report.sarif next to
+# it is the same report without that copy, and is what ships.
+GCC_RAW_REASON = "contains the analyzed source: GCC embeds every analyzed file in its raw report; report.sarif is the same report without it"
 
 # A credential is redacted as a literal value, not by pattern: the harness
 # formats arbitrary SDK exception text into unit reasons, and a pydantic
@@ -370,6 +373,8 @@ def _quotes_source(relative: Path) -> str | None:
         return SESSION_EXCERPT_REASON
     if relative.as_posix() == _SYMBOL_TABLE:
         return SYMBOL_TABLE_REASON
+    if parts[:2] == ("tools", "gcc") and parts[-1] == "stderr.raw":
+        return GCC_RAW_REASON
     return None
 
 
