@@ -139,6 +139,24 @@ def test_a_splint_rule_that_names_the_defect_joins_the_other_tools(tmp_path: Pat
     assert freed.family == "use-after-free" and freed.rule_id == ""
 
 
+def test_gccs_possibly_null_joins_the_other_tools_null_dereference(tmp_path: Path) -> None:
+    # Measured with GCC 13.2 and splint 3.1.2 on `int *p = malloc(sizeof(int)); *p = 1;`: GCC files
+    # "possibly NULL" under CWE-690, which no shared table names -- two risks on the page for one defect.
+    root = write_source(tmp_path / "src")
+    deref = [row(6, "-Wanalyzer-possible-null-dereference", tool="gcc", level="warning", cwe="CWE-690",
+                 message="dereference of possibly-NULL 'p'"),
+             row(6, "nullderef", tool="splint", level="unmapped", message="Dereference of possibly null pointer p: *p")]
+    [merged] = cluster(deref, root)
+    assert merged.tools == {"gcc", "splint"} and merged.family == "null-dereference" and merged.rule_id == ""
+    argument = [row(5, "-Wanalyzer-possible-null-argument", tool="gcc", level="warning", cwe="CWE-690",
+                    message="use of possibly-NULL 'dst' where non-null expected"),
+                row(5, "nullPointer", cwe="CWE-476", message="Null pointer dereference: dst")]
+    assert len(cluster(argument, root)) == 1
+    # the table is GCC's rule names: another tool's CWE-690 keeps the family its CWE gives
+    [other] = cluster([row(6, "-Wanalyzer-possible-null-dereference", cwe="CWE-690")], root)
+    assert other.family == "CWE-690"
+
+
 def test_outside_functions_rows_cluster_within_three_lines(tmp_path: Path) -> None:
     root = write_source(tmp_path / "src", "\n".join(f"int g{i} = {i};" for i in range(20)) + "\n")
     clusters = cluster([row(2), row(4), row(12), row(13)], root)

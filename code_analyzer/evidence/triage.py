@@ -18,6 +18,9 @@ a crypto function -- and only 84% of clusters were one defect.  The splint
 table is a list of flags, never a keyword: a "type" hint that names memcpy is
 "buffer" by keyword and still stays apart.  Without it, an uploaded snippet
 showed flawfinder's strcpy and splint's boundswrite on one line as two risks.
+GCC's analyzer has the converse gap (``GCC_DEFECT_RULES``): it files "possibly
+NULL" under CWE-690, which no shared table names, so its unchecked-malloc
+dereference sat beside splint's nullderef on the same line as a second risk.
 
 Functions come from the repository index's stdlib parser (llm/index.py);
 the family from the splint table, else ``audit.correlation_category``, the
@@ -59,17 +62,29 @@ SPLINT_DEFECT_RULES = {
 }
 
 
-def _splint_family(row: dict[str, Any]) -> str:
-    return SPLINT_DEFECT_RULES.get(str(row.get("rule_id") or ""), "") if row.get("tool") == "splint" else ""
+# GCC -fanalyzer rules whose CWE no shared table maps to the family the other tools file the same defect
+# under.  Measured with GCC 13.2 on an unchecked malloc: "dereference of possibly-NULL 'p'" carries CWE-690
+# (and so became a family of its own) where splint says nullderef on the same line.  GCC's certain NULL
+# dereference already carries CWE-476.
+GCC_DEFECT_RULES = {
+    "-Wanalyzer-possible-null-dereference": "null-dereference",
+    "-Wanalyzer-possible-null-argument": "null-dereference",
+}
+_DEFECT_RULES = {"splint": SPLINT_DEFECT_RULES, "gcc": GCC_DEFECT_RULES}
+
+
+def _rule_family(row: dict[str, Any]) -> str:
+    """The family a tool's rule names outright (splint, GCC), or ""."""
+    return _DEFECT_RULES.get(str(row.get("tool") or ""), {}).get(str(row.get("rule_id") or ""), "")
 
 
 def family_of(row: dict[str, Any]) -> str:
-    return _splint_family(row) or correlation_category(row)
+    return _rule_family(row) or correlation_category(row)
 
 
 def clustering_rule(row: dict[str, Any], family: str) -> str:
     """The rule a row must share with its cluster, or "" when its family correlates across rules."""
-    anchored = bool(row.get("cwe")) or row.get("engine") == "llm" or _splint_family(row) == family != ""
+    anchored = bool(row.get("cwe")) or row.get("engine") == "llm" or _rule_family(row) == family != ""
     return "" if family in CORRELATING_FAMILIES and anchored else str(row.get("rule_id") or "")
 
 

@@ -8,14 +8,18 @@ import pytest
 from helpers import executable
 from test_buildctx_job import _splint_that_needs_an_include
 from test_evaluate import buildctx_file, fake_tools
+from test_review import reply, run, verdict
 
+from code_analyzer.aireview.code import CodeIndex
 from code_analyzer.config import DEFAULTS
 from code_analyzer.doctor import probe_tool
-from code_analyzer.evidence.analyze import evaluate
+from code_analyzer.evidence.analyze import evaluate, reindex
 from code_analyzer.evidence.buildctx_schema import load_buildctx
+from code_analyzer.evidence.store import Store
 from code_analyzer.evidence.workspace import Workspace
 from code_analyzer.jobs import buildctx_job
 from code_analyzer.review import _parse_gcc_units
+from code_analyzer.sesip import active, conclusion
 from code_analyzer.sesip.profile import load_profile
 from code_analyzer.tools import configured_executable, gcc
 
@@ -213,3 +217,110 @@ def test_the_stored_report_and_the_export_carry_no_copy_of_the_source(tmp_path: 
     assert _quotes_source(Path("tools/gcc/a.c-0123456789ab/stderr.raw")) == GCC_RAW_REASON
     assert _quotes_source(Path("tools/gcc/a.c-0123456789ab/report.sarif")) is None
     assert _quotes_source(Path("tools/splint/a.c-0123456789ab/stderr.raw")) is None
+
+
+# --- the AI review over GCC's findings --------------------------------------------------------------
+
+
+def _gcc_beside_cppcheck(tools: Path) -> Path:
+    """On test_evaluate's SOURCE: the over-read cppcheck also reports (line 6), and a NULL argument only
+    GCC sees (line 5) -- the shapes GCC 13.2 wrote on fw-sample and on an unchecked malloc."""
+    return executable(tools / "gcc", """
+        import json, sys
+        if '--version' in sys.argv: print('gcc (fake) 13.2.0'); raise SystemExit()
+        if '--help' in sys.argv: print('Usage: gcc -fanalyzer -fdiagnostics-format=sarif-stderr'); raise SystemExit()
+        unit = sys.argv[-1]
+        def result(rule, text, line, cwe):
+            return {'ruleId': rule, 'level': 'warning', 'message': {'text': text},
+                    'taxa': [{'id': cwe, 'toolComponent': {'name': 'cwe'}}],
+                    'locations': [{'physicalLocation': {'artifactLocation': {'uri': unit, 'uriBaseId': 'PWD'},
+                                                        'region': {'startLine': line, 'startColumn': 5}}}]}
+        results = [result('-Wanalyzer-out-of-bounds', 'stack-based buffer over-read', 6, '121'),
+                   result('-Wanalyzer-possible-null-argument', "use of possibly-NULL 'dst' where non-null expected",
+                          5, '690')]
+        doc = {'version': '2.1.0', 'runs': [{'tool': {'driver': {'name': 'GNU C17'}}, 'results': results}]}
+        sys.stderr.write(json.dumps(doc) + '\\n')
+    """)
+
+
+@pytest.fixture
+def reviewed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Workspace:
+    from test_evaluate import SOURCE  # noqa: PLC0415
+
+    monkeypatch.delenv("CODE_ANALYZER_NO_MODEL", raising=False)
+    source = tmp_path / "project"
+    source.mkdir()
+    (source / "a.c").write_text(SOURCE, encoding="utf-8")
+    tools = fake_tools(tmp_path, source / "a.c")
+    tools["gcc"] = _gcc_beside_cppcheck(tmp_path / "fake tools")
+    return evaluate(source, eval_dir=tmp_path / "eval", profile="generic-sesip",
+                    buildctx=load_buildctx(buildctx_file(tmp_path, tools)), compile_db=False).workspace
+
+
+def _named(name: str, *replies: bytes):  # noqa: ANN202
+    from fake_transport import FakeTransport  # noqa: PLC0415
+
+    from code_analyzer.model.client import Endpoint, ModelClient  # noqa: PLC0415
+    from code_analyzer.model.egress import open_target  # noqa: PLC0415
+    return ModelClient(Endpoint("http://127.0.0.1:11434/v1", name), transport=FakeTransport(*replies),
+                       egress=lambda ep: open_target(ep, resolver=lambda h, p: ("127.0.0.1",)))
+
+
+def _conclusion(workspace: Workspace) -> dict:
+    manifest, inventory, run_dir = conclusion.load_manifest(workspace)
+    code = CodeIndex.for_run(workspace, run_dir)
+    store = Store(workspace.index_path)
+    try:
+        return conclusion.build(workspace, store, active.active_profile(workspace), manifest=manifest,
+                                inventory=inventory,
+                                functions={path: [f.name for f in items] for path, items in code.by_path.items()})
+    finally:
+        store.close()
+
+
+def _pvs(workspace: Workspace) -> dict[str, dict]:
+    store = Store(workspace.index_path)
+    try:
+        return {",".join(row["tools"]): row for row in store.all_pvs()}
+    finally:
+        store.close()
+
+
+def test_gccs_findings_go_through_the_ai_review_and_merge_on_the_conclusion(reviewed: Workspace) -> None:
+    """Measured on fw-sample's mod_04 and mod_06 through the page (2026-12-03): one entry per defect whatever
+    tools reported it, the entries only GCC reported verified like any other, and opposite verdicts on one
+    left to the evaluator."""
+    pvs = _pvs(reviewed)
+    assert set(pvs) == {"cppcheck,gcc", "gcc"}
+    shared, alone = pvs["cppcheck,gcc"]["pv_id"], pvs["gcc"]["pv_id"]
+    assert pvs["gcc"]["family"] == "null-dereference" and pvs["gcc"]["level_basis"] == "unmapped"
+
+    run(reviewed, _named("model-a", reply(verdict("CONFIRMED", 6, "return tmp[4];"))), depth="quick",
+        targets=[shared], job_id="J1")
+    run(reviewed, _named("model-a", reply(verdict("CONFIRMED", 5, "strcpy(dst, tmp);",
+                                                  rationale="dst is never checked."))),
+        depth="quick", targets=[alone], job_id="J2")
+    result = _conclusion(reviewed)
+    rows = {risk["pv_id"]: risk for risk in result["risks"]}
+    assert set(rows) == {shared, alone}
+    # cppcheck's two lines and GCC's line are one entry, and its basis names every tool
+    assert rows[shared]["tools"] == ["cppcheck", "gcc"] and rows[shared]["also"] == []
+    assert rows[shared]["basis"] == "cppcheck、gcc 报出，AI 复核确认" and rows[shared]["level"] == "high"
+    # what only GCC reported was verified too, and is a risk on the model's word
+    assert rows[alone]["basis"] == "gcc 报出，AI 复核确认" and rows[alone]["verdict"] == "CONFIRMED"
+    assert rows[alone]["title"] == "可能使用空指针" and rows[alone]["reason"] == "dst is never checked."
+
+    # a second model says the opposite on GCC's entry: neither speaks for it, the evaluator decides
+    run(reviewed, _named("model-b", reply(verdict("FALSE_POSITIVE", 5, "strcpy(dst, tmp);",
+                                                  rationale="every caller passes a buffer."))),
+        depth="quick", targets=[alone], job_id="J3")
+    for _ in range(2):                    # as the job left it, and as a rebuild from the ledger replays it
+        result = _conclusion(reviewed)
+        rows = {risk["pv_id"]: risk for risk in result["risks"]}
+        assert rows[alone]["opposed"] and rows[alone]["disputed"] and rows[alone]["tools"] == ["gcc"]
+        assert rows[alone]["basis"] == "各模型结论相反（model-a 确认成立、model-b 认为不成立），保留待人确认"
+        assert [(m["model"], m["verdict"]) for m in rows[alone]["models"]] == [
+            ("model-a", "CONFIRMED"), ("model-b", "FALSE_POSITIVE")]
+        assert not rows[shared]["opposed"] and result["counts"]["models_opposed_pending"] == 1
+        assert result["dismissed"] == []
+        reindex(reviewed)
