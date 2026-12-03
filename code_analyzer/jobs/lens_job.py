@@ -50,6 +50,7 @@ from ..model.client import CancelToken, ModelClient, ModelError, Reply
 from ..persist import json_bytes
 from ..sesip import relevance
 from ..sesip.active import active_profile
+from ..sesip.conclusion import leaves_on_false_positive
 from ..sesip.profile import Profile
 from .engine import Attempt, Engine, Summary, Task
 
@@ -75,6 +76,17 @@ MIN_MEASURED = 5
 KIND_SAMPLE = 30
 SECOND_LOOK_RATE = 0.1
 SECOND_LOOK_FACTOR = 3.0
+# A verify that answers FALSE_POSITIVE on an entry it would take off the list is asked once more, as a second
+# look that writes its analysis first (contracts.RECHECK_TEXT, tier R); two different answers are left to the
+# evaluator like two models that disagree.  The same model gave the same leak "a leak" on one run and "not a
+# defect" on another (fw-sample, 2026-12-03); one answer was all that stood between a known defect and the
+# dismissed list.  Reserved at this share of the planned verifies until the evaluation has its own rate
+# (fw-sample: 60 of 78; H7P: 424 of 456), each with this many more answer tokens for the analysis.
+RECHECK_RATE = 0.8
+RECHECK_EXTRA_TOKENS = 500
+# Priced at this multiple of a verify until the evaluation has KIND_SAMPLE second looks of its own: measured on
+# fw-sample (2026-12-03), 36 second looks averaged 15.3 s against 9.8 s for the first verify.
+RECHECK_FACTOR = 1.5
 
 
 @dataclass
@@ -108,13 +120,25 @@ def reviewed(workspace: Workspace, model: str = "") -> set[str]:
             and (not model or r.get("model") == model)}
 
 
+def needs_recheck(row: dict[str, Any], profile: Profile, model: str) -> bool:
+    """Whether ``model``'s verify of this entry answered FALSE_POSITIVE, that answer would take it off the list,
+    and the model has not had its second look yet."""
+    ai = row.get("ai") or {}
+    views = ai.get("models") or ([ai] if ai.get("verdict") else [])
+    mine = [v for v in views if v.get("model") == model]
+    first = [v for v in mine if v.get("pass") != "recheck"]
+    return bool(first) and first[-1].get("verdict") == "FALSE_POSITIVE" \
+        and not any(v.get("pass") == "recheck" for v in mine) and leaves_on_false_positive(row, profile)
+
+
 def make_plan(context: Setup, *, focus: dict[str, Any] | None = None, targets: list[str] | None = None,
               depth: str = "normal", lens: str = "", model: str = "") -> relevance.Plan:
     if lens:
         lens_mod.get(lens)  # raises for an unknown lens
+    recheck = (lambda row: needs_recheck(row, context.profile, model)) if model and not lens else None
     return relevance.plan(pvs=context.pvs, code=context.code, profile=context.profile,
                           reviewed=reviewed(context.workspace, model), focus=focus, targets=targets, depth=depth,
-                          lens=lens)
+                          lens=lens, recheck=recheck)
 
 
 def _mean(values: list[float]) -> float:
@@ -141,7 +165,14 @@ def estimate(workspace: Workspace, plan: relevance.Plan, *, model: str = "") -> 
     if not borrowed:
         done = own
     looks = [t for t in plan.targets if t.lens != lens_mod.VERIFY]
-    verifies = len(plan.targets) - len(looks)
+    rechecks = [t for t in plan.targets if t.tier == "R"]
+    verifies = len(plan.targets) - len(looks) - len(rechecks)
+    # Second looks at FALSE_POSITIVEs the planned verifies will give: at this evaluation's own rate of them
+    # once it has KIND_SAMPLE verdicts, and only for entries such a verdict would take off the list.
+    verdicts = [str((r.get("verdict") or {}).get("verdict") or "") for r in done if r.get("tier") == "T1"]
+    fp_rate = verdicts.count("FALSE_POSITIVE") / len(verdicts) if len(verdicts) >= KIND_SAMPLE else RECHECK_RATE
+    leaving = _leaving(workspace, [t.key for t in plan.targets if t.tier == "T1"])
+    recheck_reserve = math.ceil(fp_rate * leaving - 1e-9) if leaving else 0
     first_looks = [float(r["gpu_seconds"]) for r in done if r.get("tier") == "T2"]
     second_looks = [float(r["gpu_seconds"]) for r in done if r.get("tier") == "V"]
     rate = len(second_looks) / len(first_looks) if len(first_looks) >= KIND_SAMPLE else SECOND_LOOK_RATE
@@ -165,12 +196,31 @@ def estimate(workspace: Workspace, plan: relevance.Plan, *, model: str = "") -> 
             basis += f"，初看按最近 {len(look_kind)} 次初看平均 {look_price:.0f} 秒/次"
     second_price = max(verify_price, _mean(second_looks[-KIND_SAMPLE:]) if second_looks
                        else SECOND_LOOK_FACTOR * base)
-    seconds = verifies * verify_price + len(looks) * look_price + reserve * second_price
+    own_rechecks = [float(r["gpu_seconds"]) for r in done if r.get("tier") == "R"][-KIND_SAMPLE:]
+    recheck_price = _mean(own_rechecks) if len(own_rechecks) >= KIND_SAMPLE else verify_price * RECHECK_FACTOR
+    seconds = (verifies * verify_price + len(looks) * look_price + reserve * second_price
+               + (len(rechecks) + recheck_reserve) * recheck_price)
     if reserve:
         basis += f"；另留 {reserve} 次 AI 发现的二次复核（{second_price:.0f} 秒/次）"
+    if rechecks or recheck_reserve:
+        basis += (f"；“不成立”的二次复核 {len(rechecks)} 次已列入、另留 {recheck_reserve} 次"
+                  f"（按 {fp_rate:.0%} 的核实判为不成立估，{recheck_price:.0f} 秒/次）")
     if borrowed:
         basis += f"；{model} 在本评估还没有足够的实测，按其他模型的耗时估"
     return math.ceil(seconds), basis
+
+
+def _leaving(workspace: Workspace, keys: list[str]) -> int:
+    """How many of these entries a FALSE_POSITIVE would take off the list."""
+    if not keys or not workspace.index_path.exists():
+        return 0
+    store = Store(workspace.index_path)
+    try:
+        rows = {r["pv_id"]: r for r in store.all_pvs()}
+    finally:
+        store.close()
+    profile = active_profile(workspace)
+    return sum(1 for key in keys if key in rows and leaves_on_false_positive(rows[key], profile))
 
 
 # -- the job ------------------------------------------------------------------------------------------
@@ -190,6 +240,7 @@ class _Run:
     enums: tuple[set[str], set[str], set[str]] = field(default_factory=lambda: (set(), set(), set()))
     window: int = 24576
     max_tokens: dict[str, int] = field(default_factory=lambda: dict(LOCAL_MAX_TOKENS))
+    reviewed: set[str] = field(default_factory=set)
 
 
 def limits(client: ModelClient) -> tuple[int, dict[str, int]]:
@@ -213,7 +264,9 @@ def run(workspace: Workspace, *, client: ModelClient, broker: Broker, token: Can
         context = setup(workspace, cancelled=token.is_cancelled)
         plan = make_plan(context, focus=focus, targets=targets, depth=depth, lens=lens, model=client.endpoint.model)
         counts = plan.counts()
-        progress(f"plan: {counts['T1']} entries to verify, {counts['T2']} unit look(s); skipped {plan.skipped or 0}")
+        progress(f"plan: {counts['T1']} entries to verify, {counts['T2']} unit look(s)"
+                 + (f", {counts['R']} second look(s) at a FALSE_POSITIVE" if counts["R"] else "")
+                 + f"; skipped {plan.skipped or 0}")
         workspace.ledger.append("review_started", job=job_id, focus=plan.focus, depth=depth, lens=lens,
                                 targets=list(targets or []), planned=len(plan.targets), counts=counts,
                                 skipped=plan.skipped, budget_seconds=budget_seconds,
@@ -224,11 +277,12 @@ def run(workspace: Workspace, *, client: ModelClient, broker: Broker, token: Can
         state = _Run(context, client, broker, job_id, stop, progress, client.endpoint.model,
                      next_af=len({r["af"] for r in workspace.ledger.of("ai_finding")}) + 1,
                      lines=SourceLines(workspace.source),
-                     enums=(set(sfr_ids), set(levels), set(categories)), window=window, max_tokens=caps)
+                     enums=(set(sfr_ids), set(levels), set(categories)), window=window, max_tokens=caps,
+                     reviewed=reviewed(workspace, client.endpoint.model))
         # Grouped by lens so consecutive requests share the system prefix (the host's prompt cache).
         # Listed entries first, then SFR-driven looks, then the general looks of a full review -- so a budget
         # that runs out loses the least important work.
-        ordered = sorted(plan.targets, key=lambda t: (t.tier != "T1", t.score <= relevance.FULL_SCORE, t.lens,
+        ordered = sorted(plan.targets, key=lambda t: (t.tier not in ("T1", "R"), t.score <= relevance.FULL_SCORE, t.lens,
                                                       -t.score, t.path, t.line_start))
         tasks = [Task(f"t{i + 1:04d}", {"target": t}) for i, t in enumerate(ordered)]
         engine = Engine(lambda task: _work(state, task), budget_seconds=budget_seconds,
@@ -273,31 +327,34 @@ def _finish(workspace: Workspace, job_id: str, summary: Summary, promoted: int,
 def _work(state: _Run, task: Task) -> Attempt:
     target: relevance.Target = task.payload["target"]
     lens = lens_mod.get(target.lens)
-    candidate = task.payload.get("candidate") or (_candidate(state, target) if target.tier == "T1" else None)
-    request = prompt.build(target, lens, state.context.code, state.context.profile, candidate=candidate)
+    candidate = task.payload.get("candidate") or (_candidate(state, target) if target.tier in ("T1", "R") else None)
+    recheck = target.tier == "R"
+    request = prompt.build(target, lens, state.context.code, state.context.profile, candidate=candidate,
+                           recheck=recheck)
     tokens = prompt.estimate_tokens(request)
-    if tokens + state.max_tokens[lens.contract] + WINDOW_MARGIN > state.window:
+    cap = state.max_tokens[lens.contract] + (RECHECK_EXTRA_TOKENS if recheck else 0)
+    if tokens + cap + WINDOW_MARGIN > state.window:
         return Attempt("unscheduled", "the unit does not fit the model window (never cut to fit)",
                        data={"estimated_tokens": tokens})
-    answer, parsed, problem, seconds, cached, first = _answer(state, request, tokens)
+    answer, parsed, problem, seconds, cached, first = _answer(state, request, tokens, cap)
     need = (parsed or {}).get("need") or []
     if parsed is not None and need:
         extra = prompt.need_code(state.context.code, need, path=target.path)
         second = prompt.build(target, lens, state.context.code, state.context.profile, candidate=candidate,
-                              allow_need=False, extra_code=extra)
+                              allow_need=False, extra_code=extra, recheck=recheck)
         second_tokens = prompt.estimate_tokens(second)
-        if second_tokens + state.max_tokens[lens.contract] + WINDOW_MARGIN <= state.window:
-            answer2, parsed2, problem2, seconds2, cached2, _ = _answer(state, second, second_tokens)
+        if second_tokens + cap + WINDOW_MARGIN <= state.window:
+            answer2, parsed2, problem2, seconds2, cached2, _ = _answer(state, second, second_tokens, cap)
             seconds += seconds2
             if parsed2 is not None:
                 answer, parsed, problem, cached, request = answer2, parsed2, problem2, cached and cached2, second
     data: dict[str, Any] = {"prompt_sha256": first, "final_prompt_sha256": answer.prompt_sha256,
                             "usage": answer.usage, "needed": need}
     status = "cached" if cached else "done"
+    follow_ups: list[Task] = []
     if parsed is None:
         data["answer_excerpt"] = answer.text[:300]
         return Attempt("failed", f"the answer did not follow the contract: {problem}", seconds, data)
-    follow_ups: list[Task] = []
     if lens.contract == "verdict":
         verdict = parsed
         claim = {"file": target.path, "line": verdict["decisive_line"], "evidence_quote": verdict["evidence_quote"],
@@ -306,6 +363,13 @@ def _work(state: _Run, task: Task) -> Attempt:
         check = _ground(state, claim, request.shown)
         data.update(verdict=verdict, grounded=check.grounded, problems=check.problems, claims=1,
                     claims_grounded=int(check.grounded))
+        if target.tier == "T1" and check.grounded and verdict["verdict"] == "FALSE_POSITIVE" \
+                and not _custom_look(target, task):
+            again = relevance.recheck_of(target)
+            row = next((r for r in state.context.pvs if r["pv_id"] == target.key), None)
+            if row is not None and again.review_key not in state.reviewed \
+                    and leaves_on_false_positive(row, state.context.profile):
+                follow_ups.append(Task(f"{task.id}.r", {"target": again, "candidate": candidate}))
     else:
         judged, seen = [], set()
         for finding in parsed["findings"]:
@@ -330,13 +394,13 @@ def _work(state: _Run, task: Task) -> Attempt:
     return Attempt(status, "", seconds, data, follow_ups)
 
 
-def _answer(state: _Run, request: prompt.Request, tokens: int
+def _answer(state: _Run, request: prompt.Request, tokens: int, cap: int = 0
             ) -> tuple[Reply, dict[str, Any] | None, str, float, bool, str]:
     """Ask, parse, and ask once more with a larger cap when the answer was cut off before it could be read:
     (reply, parsed or None, the problem, GPU seconds, from cache, the first prompt's sha)."""
-    answer, seconds, cached, first = _ask(state, request)
+    answer, seconds, cached, first = _ask(state, request, max_tokens=cap)
     parsed, problem = _parse(state, request.contract, answer.text)
-    larger = state.max_tokens[request.contract] * LENGTH_RETRY_FACTOR
+    larger = (cap or state.max_tokens[request.contract]) * LENGTH_RETRY_FACTOR
     if parsed is None and answer.finish_reason == "length" and tokens + larger + WINDOW_MARGIN <= state.window:
         again, more, cached, _ = _ask(state, request, max_tokens=larger)
         seconds += more
@@ -444,7 +508,7 @@ def _record(state: _Run, task: Task, attempt: Attempt) -> None:
         sfr_id=target.sfr_id, module=target.module, text_sha=target.text_sha, status=attempt.status,
         reason=attempt.reason, gpu_seconds=round(attempt.gpu_seconds, 2), model=state.model,
         **({"custom": True} if _custom_look(target, task) else {}), **attempt.data)
-    if target.tier == "T1":
+    if target.tier in ("T1", "R"):
         opinion = ai_opinion(record)
         if opinion is not None:
             store = Store(workspace.index_path)

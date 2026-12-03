@@ -45,11 +45,11 @@ def profile_enums(profile: Profile) -> tuple[list[str], list[str], list[str]]:
 
 def build(target: Target, lens: Lens, code: CodeIndex, profile: Profile, *,
           candidate: dict[str, Any] | None = None, allow_need: bool = True,
-          extra_code: list[tuple[str, str]] | None = None) -> Request:
+          extra_code: list[tuple[str, str]] | None = None, recheck: bool = False) -> Request:
     sfr_ids, levels, categories = profile_enums(profile)
     if lens.contract == "verdict":
         schema = contracts.verdict_schema(sfr_ids=sfr_ids, levels=levels, categories=categories,
-                                          allow_need=allow_need)
+                                          allow_need=allow_need, analysis=recheck)
     else:
         schema = contracts.findings_schema(sfr_ids=sfr_ids, levels=levels, allow_need=allow_need)
     sfr = next((s for s in profile.data.get("sfr", []) if s["id"] == target.sfr_id), None)
@@ -79,6 +79,8 @@ def build(target: Target, lens: Lens, code: CodeIndex, profile: Profile, *,
     for name, text in extra_code or []:
         parts.append(f"Definition of {name}, as requested (context only; report defects in the unit above):\n"
                      + data_block(text, source=name))
+    if recheck:
+        parts.append(contracts.RECHECK_TEXT)
     messages = [{"role": "system", "content": system}, {"role": "user", "content": "\n\n".join(parts)}]
     return Request(messages, schema, shown, lens.contract, lens)
 

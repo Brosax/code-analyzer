@@ -49,7 +49,7 @@ QUALITY_FAMILIES = frozenset({"dead-code", "unreachable-branch", "CWE-398", "CWE
 
 @dataclass
 class Target:
-    tier: str                 # T1 | T2 | V (second look at an AI finding)
+    tier: str                 # T1 | T2 | V (second look at an AI finding) | R (second look at a FALSE_POSITIVE)
     key: str                  # PV-0007 | path::function | AF-3
     lens: str
     path: str
@@ -85,7 +85,7 @@ class Plan:
     focus: dict[str, Any]
 
     def counts(self) -> dict[str, int]:
-        out = {"T1": 0, "T2": 0, "V": 0}
+        out = {"T1": 0, "R": 0, "T2": 0, "V": 0}
         for target in self.targets:
             out[target.tier] = out.get(target.tier, 0) + 1
         return out
@@ -116,9 +116,19 @@ def pv_unit(code: CodeIndex, row: dict[str, Any]) -> tuple[str, int, int]:
     return "", max(1, start - MODULE_SCOPE_RADIUS), end + MODULE_SCOPE_RADIUS
 
 
+def recheck_of(target: Target) -> Target:
+    """The second look at a list entry whose verify answered FALSE_POSITIVE (jobs/lens_job.py)."""
+    return Target("R", target.key, target.lens, target.path, target.function, target.line_start, target.line_end,
+                  target.focus, target.score, ["second look at a FALSE_POSITIVE that would take it off the list"],
+                  target.sfr_id, target.module, target.text_sha, target.facts_sha, dict(target.extra))
+
+
 def plan(*, pvs: list[dict[str, Any]], code: CodeIndex, profile: Profile, reviewed: set[str],
          focus: dict[str, Any] | None = None, targets: list[str] | None = None, depth: str = "normal",
-         lens: str = "") -> Plan:
+         lens: str = "", recheck: Any = None) -> Plan:
+    """``recheck(row)``: whether an entry verified before has a FALSE_POSITIVE still waiting for its second
+    look (an evaluation reviewed before rechecks existed, or one a budget cut short); it is planned with the
+    entries to verify.  A verify asked in this plan gets its second look from the job, once it answers."""
     focus = {k: v for k, v in (focus or {}).items() if v}
     skipped: dict[str, int] = {}
     chosen: list[Target] = []
@@ -168,11 +178,13 @@ def plan(*, pvs: list[dict[str, Any]], code: CodeIndex, profile: Profile, review
         why = [f"listed entry ({row.get('partition')}, priority {row.get('priority')})"]
         if row["pv_id"] in explicit:
             why.insert(0, "named by the evaluator")
-        keep(Target("T1", str(row["pv_id"]), lens_mod.VERIFY, str(row["path"]), name, start, end,
-                    (int(row["line_start"]), int(row["line_end"])), 100.0 + float(row.get("priority", 0)),
-                    why, module=str(row.get("module") or ""), extra={"cluster_id": row.get("cluster_id"),
-                                                                     "anchor": row.get("anchor")}),
-             named=row["pv_id"] in explicit)
+        first = Target("T1", str(row["pv_id"]), lens_mod.VERIFY, str(row["path"]), name, start, end,
+                       (int(row["line_start"]), int(row["line_end"])), 100.0 + float(row.get("priority", 0)),
+                       why, module=str(row.get("module") or ""), extra={"cluster_id": row.get("cluster_id"),
+                                                                        "anchor": row.get("anchor")})
+        keep(first, named=row["pv_id"] in explicit)
+        if recheck is not None and first not in chosen and first.text_sha and recheck(row):
+            keep(recheck_of(first))
     named_functions = _named_functions(code, [t for t in targets or [] if not t.startswith("PV-")], skip)
     for function in named_functions:
         module = profile.module_of(function.path) or ""

@@ -581,7 +581,9 @@
    "one": "1 more macro not listed",
    "other": "{n} more macros not listed"
   },
-  "项目事实（程序算出，不是 AI 的意见）": "Project facts (computed by the program, not an AI opinion)"
+  "项目事实（程序算出，不是 AI 的意见）": "Project facts (computed by the program, not an AI opinion)",
+  "AI（两次复核）：": "AI (two looks): ",
+  "（还没有二次复核）": "(no second look yet)"
  },
  "es": {
   " + 低于阈值 ": " + bajo el umbral ",
@@ -1164,6 +1166,8 @@
    "one": "1 macro más sin listar",
    "other": "{n} macros más sin listar"
   },
-  "项目事实（程序算出，不是 AI 的意见）": "Hechos del proyecto (calculados por el programa, no una opinión de la IA)"
+  "项目事实（程序算出，不是 AI 的意见）": "Hechos del proyecto (calculados por el programa, no una opinión de la IA)",
+  "AI（两次复核）：": "IA (dos revisiones): ",
+  "（还没有二次复核）": "(aún sin segunda revisión)"
  }
 }

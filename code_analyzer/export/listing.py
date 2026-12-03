@@ -144,13 +144,16 @@ def _ai_columns(ai: dict[str, Any]) -> dict[str, str]:
         return {"AI Opinion": str(ai.get("verdict") or ""), "AI Level Suggestion": str(ai.get("level_suggestion") or ""),
                 "AI Rationale": (f"line {ai.get('decisive_line')} `{quote}`: " if quote else "") + str(ai.get("rationale") or ""),
                 "Exploit Note": str(ai.get("exploit_note") or "")}
-    opinion = "; ".join(f"{v.get('model') or '?'}: {v.get('verdict') or '?'}" for v in views)
+    def name(view: dict[str, Any]) -> str:
+        return f"{view.get('model') or '?'}{' (second look)' if view.get('pass') == 'recheck' else ''}"
+
+    opinion = "; ".join(f"{name(v)}: {v.get('verdict') or '?'}" for v in views)
     if ai.get("opposed"):
         opinion += " (models disagree - analyst decides)"
-    rationale = "\n".join(f"[{v.get('model') or '?'}] {v.get('verdict') or '?'}, confidence {v.get('confidence')}, "
+    rationale = "\n".join(f"[{name(v)}] {v.get('verdict') or '?'}, confidence {v.get('confidence')}, "
                           f"line {v.get('decisive_line')} `{v.get('evidence_quote') or ''}`: {v.get('rationale') or ''}"
                           for v in views)
-    exploit = "\n".join(f"[{v.get('model') or '?'}] {v['exploit_note']}" for v in views if v.get("exploit_note"))
+    exploit = "\n".join(f"[{name(v)}] {v['exploit_note']}" for v in views if v.get("exploit_note"))
     return {"AI Opinion": opinion, "AI Level Suggestion": str(ai.get("level_suggestion") or ""),
             "AI Rationale": rationale, "Exploit Note": exploit}
 

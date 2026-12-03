@@ -33,7 +33,7 @@ CATEGORIES = (
 MAX_FINDINGS = 8
 MAX_NEED = 3
 LIMITS = {"evidence_quote": 300, "rationale": 900, "exploit_note": 300, "message": 240, "detail": 600,
-          "symbol": 120, "summary_zh": 200, "fix_zh": 200}
+          "symbol": 120, "summary_zh": 200, "fix_zh": 200, "analysis": 1500}
 
 
 def _enum(values: list[str]) -> dict[str, Any]:
@@ -41,7 +41,11 @@ def _enum(values: list[str]) -> dict[str, Any]:
 
 
 def verdict_schema(*, sfr_ids: list[str], levels: list[str], categories: list[str],
-                   allow_need: bool) -> dict[str, Any]:
+                   allow_need: bool, analysis: bool = False) -> dict[str, Any]:
+    """``analysis``: the second look at a FALSE_POSITIVE (RECHECK_TEXT) -- the answer begins with the model's
+    analysis.  The gateway writes an object's keys in alphabetical order whatever order the schema lists them
+    in (measured 2026-12-03), so ``analysis`` comes before confidence, fix_zh, level_suggestion, rationale and
+    verdict: the reasoning is written before anything that commits to an answer."""
     properties: dict[str, Any] = {
         "verdict": {"type": "string", "enum": list(VERDICTS)},
         "confidence": {"type": "number", "minimum": 0, "maximum": 1},
@@ -60,9 +64,12 @@ def verdict_schema(*, sfr_ids: list[str], levels: list[str], categories: list[st
         properties["need"] = {"type": "array", "items": {"type": "string"}, "maxItems": MAX_NEED}
     # The three the conclusion page needs are required: left optional, the model filled the level and the
     # summary and never once the fix (Juliet, 20 verdicts).  FALSE_POSITIVE answers "none" and two short notes.
-    return {"type": "object", "additionalProperties": False, "properties": properties,
-            "required": ["verdict", "confidence", "decisive_line", "evidence_quote", "rationale",
-                         "level_suggestion", "summary_zh", "fix_zh"]}
+    required = ["verdict", "confidence", "decisive_line", "evidence_quote", "rationale", "level_suggestion",
+                "summary_zh", "fix_zh"]
+    if analysis:
+        properties = {"analysis": {"type": "string"}, **properties}
+        required = ["analysis", *required]
+    return {"type": "object", "additionalProperties": False, "properties": properties, "required": required}
 
 
 def findings_schema(*, sfr_ids: list[str], levels: list[str], allow_need: bool) -> dict[str, Any]:
@@ -125,6 +132,13 @@ that overflows, the read of the uninitialised value, the allocation that is neve
 only declare, set up or print.  An empty list -- {{"findings": []}} -- is a complete, useful answer: it records that
 this unit was reviewed and nothing was found{need}.""",
 }
+# The second look at a FALSE_POSITIVE that would take an entry off the list (lens_job, tier "R").  It does not
+# say what the first look answered: the point is a second, independent reading.  It also makes the request
+# differ from the first, which the gateway would otherwise answer from its cache.
+RECHECK_TEXT = """## A second, separate look
+This candidate is being looked at a second time, separately.  Write `analysis` first: in at most six sentences,
+trace where the value the claim depends on is set, what bounds, checks or releases it on every path through the
+numbered lines, and what that proves.  Decide every other field from that analysis alone."""
 NEED_TEXT = (".  If one fact you need is in a function or macro that is not shown, you may instead add "
              "\"need\": [up to 3 names]; it will be shown and you will be asked once more")
 
@@ -227,6 +241,8 @@ def parse_verdict(text: str, *, sfr_ids: set[str], levels: set[str],
            "category_suggestion": _choice(value.get("category_suggestion"), categories),
            "sfr": _sfr(value.get("sfr"), sfr_ids), "need": _need(value.get("need")),
            "summary_zh": _str(value.get("summary_zh"), "summary_zh"), "fix_zh": _str(value.get("fix_zh"), "fix_zh")}
+    if value.get("analysis"):
+        out["analysis"] = _str(value.get("analysis"), "analysis")
     return out, ""
 
 

@@ -179,6 +179,7 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
     ai_ruled_out: Counter[str] = Counter()
     uncertain_on: Counter[str] = Counter()
     opposed_n = split_n = opposed_decided = 0
+    recheck_agreed = recheck_changed = recheck_pending = 0
     for row in store.all_pvs():
         ai = row.get("ai") or {}
         verdict = str(ai.get("verdict") or "")
@@ -186,6 +187,7 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
         # Models that say opposite things about an entry: neither answer is the entry's, a person decides.
         opposed = bool(ai.get("opposed"))
         opposed_n += opposed
+        recheck_changed += _recheck_state(ai) == "changed"
         split_n += bool(ai.get("split")) and not opposed
         confirmed = verdict in ("CONFIRMED", "LIKELY") or row.get("origin") == "ai" or opposed
         level = _effective_level(row, ai, members[0] if members else {}, ranks, confirmed)
@@ -230,6 +232,14 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
             open_on[str(row["path"])] += 1
         elif verdict == "FALSE_POSITIVE":
             item = _item(row, members, sfr_titles, bucket, words, by="ai")
+            if bucket != "low" and item["rechecked"] == "agreed":
+                recheck_agreed += 1
+                item["basis"] = tr(lang, "{tools} 报出，AI 两次复核都认为不成立（第二次先写分析再判断）",
+                                   tools=join(lang, item["tools"]) or tr(lang, "工具"))
+            elif bucket != "low" and row.get("status") not in ("false_positive", "not_exploitable"):
+                recheck_pending += 1
+                item["rechecked"] = "pending"
+                item["basis"] += tr(lang, "；") + tr(lang, "还没有二次复核")
             if bucket != "low":
                 # Every model's answer is read: one that ruled it out while saying the defect is there is enough.
                 item["contradiction"] = next((why for why in (self_contradiction(view, lang)
@@ -242,7 +252,13 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
         elif bucket == "low":
             low.append((str(row.get("family") or ""), str(row["path"])))
         else:
-            risks.append(_item(row, members, sfr_titles, bucket, words))
+            item = _item(row, members, sfr_titles, bucket, words)
+            if item["rechecked"] == "changed":
+                # first FALSE_POSITIVE, then another answer on the second look: the latest speaks, both are shown
+                item["basis"] += tr(lang, "；") + tr(lang, "第一次复核认为不成立，二次复核{verdict}，留给评估员",
+                                                   verdict=tr(lang, MODEL_VERDICT_ZH.get(verdict, verdict)))
+                item["disputed"] = True
+            risks.append(item)
             open_on[str(row["path"])] += 1
             if verdict == "UNCERTAIN":
                 uncertain_on[str(row["path"])] += 1
@@ -269,6 +285,13 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
     parts, other = _parts(workspace, reviews, functions, manifest, inventory, open_on, ai_ruled_out, ai_ran, lang)
     states = Counter(part["state"] for part in parts)
     notes = _notes(workspace, store, manifest, reviews, ai_ran, lang)
+    if recheck_agreed or recheck_changed:
+        notes.append(tr(lang, "AI 对 {n} 条会让条目离开清单的“不成立”做了二次复核（先写分析再判断）：{agreed} 条两次都判不成立，"
+                              "已排除；{changed} 条两次结论不同，留给评估员。", n=recheck_agreed + recheck_changed,
+                        agreed=recheck_agreed, changed=recheck_changed))
+    if recheck_pending:
+        notes.append(tr(lang, "{n} 条“不成立”还没有二次复核，暂按第一次的结论排除；下次开始 AI 审查时会先补上。",
+                        n=recheck_pending))
     if self_contradicted:
         notes.append(tr(lang, "{n} 条清单条目 AI 复核判为不成立，但它自己写的修复建议或理由说缺陷存在，两者矛盾；"
                               "这些条目没有排除，留在“有风险”里待人确认。", n=len(self_contradicted)))
@@ -294,6 +317,8 @@ def build(workspace: Workspace, store: Store, profile: Profile, *, functions: di
               "unrated": sum(1 for r in risks if r["level"] == "unrated"),
               "dismissed_by_ai": sum(1 for d in dismissed if d["dismissed_by"] == "ai"),
               "ai_contradicted": len(contradicted), "ai_self_contradicted": len(self_contradicted),
+              "rechecked_agreed": recheck_agreed, "rechecked_changed": recheck_changed,
+              "recheck_pending": recheck_pending,
               "dismissed_by_analyst": sum(1 for d in dismissed if d["dismissed_by"] == "analyst"),
               "clear": states["clear"], "partial": states["partial"], "tools_only": states["tools_only"],
               "unchecked": states["unchecked"] + sum(o["count"] for o in other if o["kind"] == "binary"),
@@ -455,6 +480,38 @@ def _level_buckets(profile: Profile) -> dict[str, str]:
     return out
 
 
+def leaves_on_false_positive(row: dict[str, Any], profile: Profile) -> bool:
+    """Whether a FALSE_POSITIVE takes this entry off the list -- what build() does with it: a top-level entry
+    stays (disputed) and one below the list threshold is a tidy-up either way.  An analyst's disposition is
+    not the AI's to second."""
+    if row.get("status") in ("false_positive", "not_exploitable", "confirmed"):
+        return False
+    base = str(row.get("level") or "") if row.get("level_basis") != "unmapped" else str(row.get("proposed_level") or "")
+    bucket = _level_buckets(profile).get(base, "unrated")
+    if row.get("level_basis") == "unmapped" and str(row.get("family") or "") in QUALITY_FAMILIES:
+        bucket = "low"
+    return bucket not in ("high", "low")
+
+
+def _views(ai: dict[str, Any]) -> list[dict[str, Any]]:
+    return list(ai.get("models") or ([ai] if ai.get("verdict") else []))
+
+
+def _recheck_state(ai: dict[str, Any]) -> str:
+    """"agreed": a FALSE_POSITIVE's second look said FALSE_POSITIVE too; "changed": it said something else;
+    "" when there was no second look."""
+    views = _views(ai)
+    again = [v for v in views if v.get("pass") == "recheck"]
+    if not again:
+        return ""
+    return "agreed" if all(v.get("verdict") == "FALSE_POSITIVE" for v in views) else "changed"
+
+
+def _model_label(view: dict[str, Any], lang: str = "zh") -> str:
+    model = str(view.get("model") or "?")
+    return tr(lang, "{model}（二次复核）", model=model) if view.get("pass") == "recheck" else model
+
+
 def _said_level(row: dict[str, Any], ai: dict[str, Any], first: dict[str, Any]) -> str:
     """The level the AI gave a defect it confirmed (its verdict on the entry, or on its own finding)."""
     return str(ai.get("level_suggestion") or (first.get("level_suggestion") if row.get("origin") == "ai" else "") or "")
@@ -516,9 +573,9 @@ def _item(row: dict[str, Any], members: list[dict[str, Any]], sfr_titles: dict[s
         "sfr": [sfr_titles.get(link["id"], link["id"]) for link in row.get("sfr") or []],
         "basis": basis, "verdict": verdict, "origin": "ai" if from_ai else "tool", "tools": tools,
         "priority": int(row.get("priority") or 0), "dismissed_by": by, "disputed": False, "ai_opinion": "",
-        "also": [], "opposed": False, "decided": "", "unbuilt": "",
-        # each model's verdict, when more than one model judged this entry
-        "models": [{"model": str(v.get("model") or ""), "verdict": str(v.get("verdict") or "")}
+        "also": [], "opposed": False, "decided": "", "unbuilt": "", "rechecked": _recheck_state(ai),
+        # each model's verdict, when more than one model (or a second look) judged this entry
+        "models": [{"model": _model_label(v, lang), "verdict": str(v.get("verdict") or "")}
                    for v in ai.get("models") or []] if len(ai.get("models") or []) > 1 else [],
         "ai_opinion_lang": "",
     }
@@ -550,7 +607,7 @@ def _mark_unbuilt(code: Any, items: list[dict[str, Any]], lang: str) -> int:
 
 def _model_views(ai: dict[str, Any], lang: str = "zh") -> str:
     """"model-a 确认成立、model-b 认为不成立"."""
-    return join(lang, [tr(lang, "{model} {verdict}", model=v.get("model") or "?",
+    return join(lang, [tr(lang, "{model} {verdict}", model=_model_label(v, lang),
                           verdict=tr(lang, MODEL_VERDICT_ZH.get(str(v.get("verdict")), str(v.get("verdict")))))
                        for v in ai.get("models") or []])
 
@@ -560,7 +617,8 @@ def _model_evidence(ai: dict[str, Any], words: _Words) -> list[dict[str, Any]]:
     out = []
     for view in ai.get("models") or []:
         summary, summary_lang = words.zh(view.get("summary_zh"))
-        out.append({"model": str(view.get("model") or ""), "verdict": str(view.get("verdict") or ""),
+        out.append({"model": _model_label(view, words.lang), "verdict": str(view.get("verdict") or ""),
+                    "analysis": str(view.get("analysis") or "")[:1500],
                     "confidence": view.get("confidence"), "line": int(view.get("decisive_line") or 0),
                     "quote": str(view.get("evidence_quote") or "")[:400],
                     "summary": summary[:400], "summary_lang": summary_lang,
@@ -895,7 +953,8 @@ def to_markdown(result: dict[str, Any], name: str, *, source: str = "", at: str 
         lines += [t("- 依据：{text}", text=risk["basis"]), ""]
     if result["dismissed"]:
         lines += [t("另有 {n} 条工具告警被判为不成立，没有列在上面：", n=len(result["dismissed"])), ""]
-        lines += [f"- `{d['path']}:{d['line']}` " + t("{title}（AI 判定，{pv}）" if d["dismissed_by"] == "ai"
+        lines += [f"- `{d['path']}:{d['line']}` " + t(("{title}（AI 两次复核判定，{pv}）" if d.get("rechecked") == "agreed"
+                                                       else "{title}（AI 判定，{pv}）") if d["dismissed_by"] == "ai"
                                                       else "{title}（人工判定，{pv}）", title=d["title"], pv=d["pv_id"])
                   for d in result["dismissed"]]
         lines.append("")

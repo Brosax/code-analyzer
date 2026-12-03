@@ -211,11 +211,13 @@ class Store:
             if row is None:
                 return False
             previous = json.loads(row[0]) if row[0] else {}
-            models = {str(m.get("model") or ""): m for m in previous.get("models") or []}
+            # One view per model and pass: a model's second look at its own FALSE_POSITIVE (lens_job, tier R) is
+            # kept beside its first answer, so the two can disagree exactly as two models do.
+            models = {_view_key(m): m for m in previous.get("models") or []}
             if not models and previous.get("verdict"):     # stored before opinions were kept per model
-                models[str(previous.get("model") or "")] = _model_view(previous)
-            models[str(opinion.get("model") or "")] = _model_view(opinion)
-            views = sorted(models.values(), key=lambda m: m["model"])
+                models[_view_key(previous)] = _model_view(previous)
+            models[_view_key(opinion)] = _model_view(opinion)
+            views = sorted(models.values(), key=lambda m: (str(m.get("model") or ""), m.get("pass") == "recheck"))
             opinion = {**opinion, "models": views, **disagreement(views)}
             changed = self.db.execute("UPDATE pvs SET ai = ?, ai_verdict = ? WHERE pv_id = ?",
                                       (_json(opinion), str(opinion.get("verdict", "")), pv_id)).rowcount == 1
@@ -339,11 +341,18 @@ def _finding_values(row: dict[str, Any]) -> tuple[Any, ...]:
 POSITIVE_VERDICTS = ("CONFIRMED", "LIKELY")
 
 
+def _view_key(view: dict[str, Any]) -> tuple[str, str]:
+    return str(view.get("model") or ""), str(view.get("pass") or "first")
+
+
 def _model_view(opinion: dict[str, Any]) -> dict[str, Any]:
     """What one model said about an entry, kept beside the entry's latest opinion."""
-    return {key: opinion.get(key) for key in ("model", "verdict", "confidence", "rationale", "summary_zh",
+    view = {key: opinion.get(key) for key in ("model", "verdict", "confidence", "rationale", "summary_zh",
                                               "decisive_line", "evidence_quote", "exploit_note", "fix_zh",
                                               "level_suggestion", "lens", "lens_version", "job", "at")}
+    if opinion.get("pass") == "recheck":
+        view.update({"pass": "recheck", "analysis": opinion.get("analysis") or ""})
+    return view
 
 
 def disagreement(views: list[dict[str, Any]]) -> dict[str, bool]:

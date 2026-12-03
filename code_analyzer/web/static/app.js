@@ -1050,7 +1050,8 @@ function drawConclusion() {
     t('另有 {n} 条工具告警被判为不成立（AI {ai}，人工 {person}），没有列在上面。', { n: c.dismissed.length, ai: n.dismissed_by_ai, person: n.dismissed_by_analyst }), ' ',
     show.dismissed ? null : button(t('展开'), () => { show.dismissed = 1; drawConclusion(); }, 'btn small ghost'),
     show.dismissed ? h('ul', null, c.dismissed.map((d) => h('li', null, h('code', null, `${d.path}:${d.line}`), ` ${d.title} — `,
-      t(d.dismissed_by === 'ai' ? 'AI：' : '人工：'), d.reason.slice(0, 200), ' ', button(t('明细'), () => openPv(d.pv_id), 'btn small ghost')))) : null) : null;
+      t(d.dismissed_by === 'ai' ? (d.rechecked === 'agreed' ? 'AI（两次复核）：' : 'AI：') : '人工：'), d.reason.slice(0, 200), ' ',
+      d.rechecked === 'pending' ? h('span', { class: 'muted' }, t('（还没有二次复核）'), ' ') : null, button(t('明细'), () => openPv(d.pv_id), 'btn small ghost')))) : null) : null;
 
   const listed = c.parts.filter((p) => p.state !== 'risk');
   const partRow = (p) => h('div', { class: 'concl-part' },

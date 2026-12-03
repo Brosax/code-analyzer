@@ -7,7 +7,8 @@ proposed rule) -- always with ``by``, and are replayed onto every new index.
 They are keyed by PV number, which stays with the defect across re-runs
 (sesip/pv.py), so a disposition follows the finding, not a line number.
 
-The AI's verdicts on entries (``ai_review`` records of tier T1) are replayed
+The AI's verdicts on entries (``ai_review`` records of tier T1, and R: the second look at a
+FALSE_POSITIVE) are replayed
 the same way, but only grounded ones: an opinion whose quote or line is not in
 the code it was shown never reaches the list (it is counted on the coverage
 page instead).  An opinion never moves an entry.
@@ -40,7 +41,8 @@ def replay(workspace: Workspace, store: Store) -> dict[str, int]:
 def ai_opinion(record: dict[str, Any]) -> dict[str, Any] | None:
     """What a grounded verdict on a list entry contributes to it; None for anything else."""
     verdict = record.get("verdict")
-    if record.get("tier") != "T1" or record.get("status") not in ("done", "cached") or not isinstance(verdict, dict):
+    if record.get("tier") not in ("T1", "R") or record.get("status") not in ("done", "cached") \
+            or not isinstance(verdict, dict):
         return None
     if not record.get("grounded"):
         return None
@@ -51,7 +53,8 @@ def ai_opinion(record: dict[str, Any]) -> dict[str, Any] | None:
             "category_suggestion": verdict.get("category_suggestion", ""), "sfr": verdict.get("sfr", []),
             "summary_zh": verdict.get("summary_zh", ""), "fix_zh": verdict.get("fix_zh", ""),
             "lens": record.get("lens"), "lens_version": record.get("lens_version"), "model": record.get("model"),
-            "prompt_sha256": record.get("prompt_sha256"), "job": record.get("job"), "at": record.get("at")}
+            "prompt_sha256": record.get("prompt_sha256"), "job": record.get("job"), "at": record.get("at"),
+            **({"pass": "recheck", "analysis": verdict.get("analysis", "")} if record.get("tier") == "R" else {})}
 
 
 def set_status(workspace: Workspace, store: Store, pv_id: str, status: str, note: str, by: str) -> dict[str, Any]:
