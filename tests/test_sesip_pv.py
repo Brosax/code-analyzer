@@ -122,3 +122,10 @@ def test_an_ai_finding_follows_the_level_the_tools_have_for_its_kind() -> None:
     assert (by["S"].proposed_level, by["S"].proposed_source) == ("warning", "category")
     assert (by["M"].origin, by["M"].proposed_level, by["M"].proposed_source) == ("tool+ai", "warning", "")
     assert by["T"].proposed_source == ""
+    # style hints below the list do not speak for a kind: on H7P "crypto" in a function name, at level "style"
+    hints = [cluster(f"H{i}", 40 + i, family="crypto-misuse") for i in range(3)]
+    crypto = cluster("C", 50, family="crypto-misuse")
+    more = {**members, **{f"H{i}": [{**member(f"h{i}", 40 + i, severity="style"), "family": "crypto-misuse"}]
+                          for i in range(3)}, "C": [_ai("c", "crypto-misuse", 50)]}
+    by = {e.cluster_id: e for e in build_entries([*clusters, *hints, crypto], more, profile).entries}
+    assert (by["C"].proposed_level, by["C"].proposed_source) == ("error", "category")

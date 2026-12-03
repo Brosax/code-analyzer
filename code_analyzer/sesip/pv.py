@@ -159,15 +159,21 @@ def build_entries(clusters: Iterable[dict[str, Any]], members_of: dict[str, list
 def _tool_levels(clusters: list[dict[str, Any]], members_of: dict[str, list[dict[str, Any]]],
                  profile: Profile) -> dict[str, str]:
     """Kind of defect -> the provable level the tools' entries of that kind have in this evaluation (the most
-    common one; the higher on a tie).  An AI finding of that kind is proposed the same level."""
+    common one; the higher on a tie).  An AI finding of that kind is proposed the same level.
+
+    Only entries that reach the list count: below it, a kind is often a keyword in a style hint's message
+    ("crypto" in a function name), not that defect -- on H7P such hints would have proposed "style" for a
+    confirmed authentication bypass the AI found."""
+    minimum = profile.rank(profile.min_level)
     counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     for cluster in clusters:
         if profile.module_of(str(cluster["path"])) is None:
             continue
         grades = [profile.grade(row) for row in members_of.get(cluster["cluster_id"], []) if row.get("engine") != "llm"]
         provable = [g[0] for g in grades if g[1] in PROVABLE_BASES]
-        if provable:
-            counts[str(cluster["family"])][max(provable, key=profile.rank)] += 1
+        level = max(provable, key=profile.rank) if provable else ""
+        if level and profile.rank(level) >= minimum:
+            counts[str(cluster["family"])][level] += 1
     return {family: max(levels, key=lambda level: (levels[level], profile.rank(level)))
             for family, levels in counts.items()}
 
