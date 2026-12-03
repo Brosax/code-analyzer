@@ -397,13 +397,20 @@ class App:
                 return outcome.exit_code
             # Splint and GCC need include paths a bare upload does not carry; give them the ones the tree
             # proves.  A patch for one re-runs the other's failed units too (buildctx_job.follow), so the
-            # second pass only adds what the first tool never needed.
-            for tool in ("splint", "gcc"):
+            # second pass only adds what the first tool never needed.  A tool a follow-up re-ran and left
+            # failing gets another pass: its new failure may ask for what it could not ask for before (seen:
+            # splint, once GCC's -I found its header, needing the host's architecture define).
+            queue, passes = ["splint", "gcc"], 0
+            while queue and passes < 6 and not job.token.is_cancelled():
+                tool, passes = queue.pop(0), passes + 1
                 try:
                     fixed = buildctx_job.auto(workspace, tool=tool, by="upload (quick review)", progress=log,
                                               cancelled=job.token.is_cancelled)
-                    for item in [*fixed, *(f for outcome in fixed for f in outcome.get("followed") or [])]:
+                    followed = [f for outcome in fixed for f in outcome.get("followed") or []]
+                    for item in [*fixed, *followed]:
                         log(f"{item['tool']}: analysis reached {item['reached_before']} -> {item['reached_after']} file(s)")
+                    queue += [f["tool"] for f in followed
+                              if f["failed_after"] and f["tool"] in ("splint", "gcc") and f["tool"] not in queue]
                 except (UserError, OSError, ValueError, KeyError) as error:
                     log(f"build context: automatic patch for {tool} skipped ({error})")
             available, reason = self.agent_available()

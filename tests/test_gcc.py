@@ -162,6 +162,85 @@ def test_the_conclusion_counts_gcc_as_a_tool_that_analysed_the_file(workspace: W
     assert reached() == {"main.c", "other.c"}
 
 
+def test_a_patch_approved_for_gcc_reruns_the_splint_units_it_now_reaches(workspace: Workspace) -> None:
+    """The converse of the test above, seen on a two-file upload (2026-12-03): GCC's -I put the header on every
+    tool's path, splint's failed units were never re-run, and the page still said splint's header was missing."""
+    def splint_note() -> list[str]:
+        result = _conclusion(workspace)
+        return [note for note in result["notes"] if note.startswith("splint")]
+
+    assert splint_note() == ["splint 有 2 个文件没能分析（缺头文件：support.h）。"]
+    [outcome] = buildctx_job.auto(workspace, tool="gcc", by="upload (quick review)")
+    [followed] = outcome["followed"]
+    assert (followed["tool"], followed["rerun_files"], followed["reached_after"]) == ("splint", 2, 2)
+    assert splint_note() == []
+    assert buildctx_job.follow(workspace, by="again") == []
+
+
+def _splint_that_needs_an_include_and_the_arch(tools: Path) -> Path:
+    """Like the Juliet support code on glibc: once support.h is found, splint stops at gnu/stubs-32.h until
+    the host's architecture macro is defined -- so an -I alone reaches nothing."""
+    return executable(tools / "splint", """
+        import pathlib, sys
+        if '-help' in sys.argv: print('Splint 3.1.2'); raise SystemExit()
+        report = pathlib.Path(sys.argv[sys.argv.index('+csv') + 1])
+        report.write_text('Warning,Flag Code,Flag Name,Priority,File,Line,Column,Warning Text,Additional Text\\n')
+        if not any(a.startswith('-I') and a.rstrip('/').endswith('support') for a in sys.argv):
+            missing = 'support.h'
+        elif not any(a.startswith('-D') for a in sys.argv):
+            missing = 'gnu/stubs-32.h'
+        else:
+            print('Finished checking --- no code warnings', file=sys.stderr)
+            raise SystemExit()
+        print(f'main.c:1:10: Cannot find include file {missing} on search path', file=sys.stderr)
+        print('Preprocessing error. (Use -preproc to inhibit warning)', file=sys.stderr)
+        print('Cannot continue.', file=sys.stderr)
+        raise SystemExit(1)
+    """)
+
+
+def test_the_upload_gives_splint_another_pass_after_gccs_patch_reruns_it(tmp_path: Path) -> None:
+    """Splint's own -I reaches nothing (it also needs the arch macro), so its automatic patch stops; GCC's -I
+    then re-runs splint, whose new failure names the glibc header -- and the upload's loop gives it the
+    macro.  Splint reaches both files without a click."""
+    import time  # noqa: PLC0415
+
+    from test_web import Client, _serve  # noqa: PLC0415
+
+    from code_analyzer.settings import Settings  # noqa: PLC0415
+    from code_analyzer.web.server import App  # noqa: PLC0415
+
+    source = tmp_path / "project"
+    (source / "support").mkdir(parents=True)
+    (source / "support" / "support.h").write_text("int helper(void);\n")
+    for name in ("main.c", "other.c"):
+        (source / name).write_text('#include "support.h"\nint main(void) { return helper(); }\n')
+    tools = fake_tools(tmp_path, source / "main.c")
+    tools["splint"] = _splint_that_needs_an_include_and_the_arch(tmp_path / "fake tools")
+    tools["gcc"] = _gcc_that_needs_an_include(tmp_path / "fake tools")
+    workspace = evaluate(source, eval_dir=tmp_path / "evals" / "e1", profile="generic-sesip",
+                         buildctx=load_buildctx(buildctx_file(tmp_path, tools)), compile_db=False).workspace
+    app = App(Settings(data_root=workspace.root.parent))
+    httpd = _serve(app)
+    try:
+        web = Client(app)
+        name = workspace.root.name
+        web.post(f"/api/e/{name}/quick", {}, expect=202)
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline and web.get(f"/api/e/{name}")["jobs"][-1]["status"] == "running":
+            time.sleep(0.2)
+        job = web.get(f"/api/e/{name}")["jobs"][-1]
+        assert job["status"] == "finished", job
+    finally:
+        httpd.shutdown()
+    applied = [(r["tool"], r["items"]) for r in workspace.ledger.of("patch_auto_applied")]
+    assert applied[0] == ("gcc", ["-I support"]) and applied[1][0] == "splint" and len(applied) == 2
+    assert applied[1][1][0].startswith("-D ")
+    assert "splint: analysis reached 0 -> 0 file(s)" in job["progress"]      # re-run by GCC's patch, still failing
+    assert "splint: analysis reached 0 -> 2 file(s)" in job["progress"]      # then its own pass
+    assert not [note for note in _conclusion(workspace)["notes"] if note.startswith("splint")]
+
+
 # --- grading, executables, compatibility -------------------------------------------
 
 

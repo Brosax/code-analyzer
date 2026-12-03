@@ -129,14 +129,7 @@ def run(
     progress = progress or (lambda _message: None)
     unit_event = unit_event or (lambda *_args, **_kwargs: None)
     c_files = [item["path"] for item in inventory if Path(item["path"]).suffix.lower() == ".c"]
-    by_file: dict[str, list[dict[str, Any]]] = {}
-    for entry in filtered_db:
-        try:
-            relative = Path(entry["file"]).resolve().relative_to(source.resolve()).as_posix()
-        except ValueError:
-            continue
-        if relative in c_files:
-            by_file.setdefault(relative, []).append(entry)
+    by_file = _db_by_file(source, filtered_db, c_files)
 
     settings = config["tools"]["splint"]
     requested_scope = settings["scope"]
@@ -160,14 +153,7 @@ def run(
         entries = by_file.get(relative)
         configurations = [splint_flags(entry) for entry in entries] if entries else [build_flags(build, relative)]
         for flags in configurations:
-            # The options are part of the identity: a re-run with a different
-            # mode or a reserved-name switch must land in its own directory.
-            fingerprint = hashlib.sha256(
-                (relative + "\0" + "\0".join([*options, *flags])).encode()
-            ).hexdigest()[:12]
-            safe = relative.replace("/", "__").replace("\\", "__")
-            safe = "".join(char if char.isalnum() or char in "._-" else "_" for char in safe)
-            unit_id = f"{safe[:80]}-{fingerprint}"
+            unit_id = _unit_id(relative, options, flags)
             if attempt > 1 and (run_dir / "tools" / "splint" / unit_id).exists():
                 # The same flags again: a new directory all the same, because
                 # evidence is never overwritten.
@@ -365,6 +351,57 @@ def run(
         },
         "unit_counts": counts(units),
     }
+
+
+def _db_by_file(source: Path, filtered_db: Sequence[Mapping[str, Any]], c_files: Sequence[str]) -> dict[str, list[Any]]:
+    """The compilation database's entries for each of ``c_files``."""
+    by_file: dict[str, list[Any]] = {}
+    for entry in filtered_db:
+        try:
+            relative = Path(entry["file"]).resolve().relative_to(source.resolve()).as_posix()
+        except ValueError:
+            continue
+        if relative in c_files:
+            by_file.setdefault(relative, []).append(entry)
+    return by_file
+
+
+def _unit_id(relative: str, options: Sequence[str], flags: Sequence[str]) -> str:
+    """A unit's directory name.  The options are part of the identity: a re-run with a different mode or a
+    reserved-name switch must land in its own directory."""
+    fingerprint = hashlib.sha256((relative + "\0" + "\0".join([*options, *flags])).encode()).hexdigest()[:12]
+    safe = relative.replace("/", "__").replace("\\", "__")
+    safe = "".join(char if char.isalnum() or char in "._-" else "_" for char in safe)
+    return f"{safe[:80]}-{fingerprint}"
+
+
+def stale_files(
+    record: Mapping[str, Any], source: Path, run_dir: Path, inventory: Sequence[Mapping[str, Any]],
+    filtered_db: Sequence[Mapping[str, Any]], config: Mapping[str, Any],
+) -> list[str]:
+    """Files whose failed unit ran under flags the current build context no longer gives.
+
+    A patch approved for GCC puts its include directory on every tool's path.  Seen on a two-file upload
+    (2026-12-03): splint's own probe of that ``-I`` alone reached nothing (the units also need the host's
+    architecture define, which splint only asks for once the header is found), so splint's units stayed
+    failed behind a context that had moved, and the page still said its header was missing."""
+    from .common import effective_units
+
+    wanted = set(reconfigurable(record))
+    failed = {str(unit["input_files"][0]): str(unit["id"]) for unit in effective_units(record.get("units") or [])
+              if str(unit["id"]) in wanted and unit.get("input_files")}
+    if not failed:
+        return []
+    by_file = _db_by_file(source, filtered_db, list(failed))
+    options = option_flags(config["tools"]["splint"])
+    stale = []
+    for relative, unit_id in failed.items():
+        entries = by_file.get(relative)
+        configurations = [splint_flags(entry) for entry in entries] if entries else [build_flags(config["build"], relative)]
+        current = {_unit_id(relative, options, flags) for flags in configurations}
+        if not any(unit_id == base or unit_id.startswith(base + "-a") for base in current):
+            stale.append(relative)
+    return sorted(stale)
 
 
 def unit_argv(
@@ -623,5 +660,6 @@ ADAPTER = Adapter(
     apt_package="splint",
     rerun=_rerun,
     reconfigurable=reconfigurable,
+    stale=stale_files,
     translation_units=True,
 )
