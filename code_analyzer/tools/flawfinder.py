@@ -37,6 +37,33 @@ def shard_files(files: list[str], prefix_bytes: int = 200) -> list[list[str]]:
     return shards
 
 
+# A file that is not UTF-8 is almost always a Western single-byte page: a curly quote or an accent
+# typed into a comment on Windows.  Flawfinder's scan is lexical, so such a file is scanned from a
+# UTF-8 copy -- same lines, same character columns -- rather than left out.  latin-1 decodes any
+# byte string, so only a file that cannot be read stays excluded.
+FALLBACK_ENCODINGS: tuple[str, ...] = ("cp1252", "latin-1")
+# Under a `tmp/`: scratch, not evidence -- neither the artifact index nor the export walks it.
+TRANSCODED_TREE = ("tools", "flawfinder", "transcoded", "tmp")
+
+
+def transcode(source: Path, relative: str, root: Path) -> str | None:
+    """Write ``relative`` as UTF-8 under ``root``; the encoding it was read as, or None."""
+    try:
+        data = (source / relative).read_bytes()
+    except OSError:
+        return None
+    for encoding in FALLBACK_ENCODINGS:
+        try:
+            text = data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(text.encode("utf-8"))
+        return encoding
+    return None
+
+
 def run(
     executable: str,
     source: Path,
@@ -55,19 +82,26 @@ def run(
     unit_event = unit_event or (lambda *_args, **_kwargs: None)
     files = [item["path"] for item in inventory]
     compatible: list[str] = []
+    transcoded: list[dict[str, Any]] = []
     excluded: list[dict[str, Any]] = []
+    copy_root = run_dir.joinpath(*TRANSCODED_TREE)
     for relative in files:
         valid_encoding, error = utf8_validation(source / relative)
         if valid_encoding:
             compatible.append(relative)
+            continue
+        detail = error or {"byte_offset": None, "reason": "UTF-8 validation failed"}
+        entry = {"path": relative, "byte_offset": detail.get("byte_offset"), "reason": detail.get("reason")}
+        encoding = transcode(source, relative, copy_root) if detail.get("byte_offset") is not None else None
+        if encoding is None:
+            excluded.append({**entry, "category": "encoding"})
         else:
-            detail = error or {"byte_offset": None, "reason": "UTF-8 validation failed"}
-            excluded.append({
-                "path": relative,
-                "byte_offset": detail.get("byte_offset"),
-                "reason": detail.get("reason"),
-                "category": "encoding",
-            })
+            transcoded.append({**entry, "read_as": encoding})
+    if transcoded:
+        unit_event(
+            None, "info", f"{len(transcoded)} file(s) not UTF-8: scanned from a UTF-8 copy", None,
+            data={"count": len(transcoded), "reason": "transcoded", "transcoded": transcoded[:20]}, phase="units",
+        )
     if excluded:
         # Itemised once, up front: the files the lexical scan will never see,
         # and why.  The tool's own reason names the count below.
@@ -75,12 +109,16 @@ def run(
             None, "info", f"{len(excluded)} file(s) excluded: encoding", None,
             data={"count": len(excluded), "reason": "encoding", "excluded": excluded[:20]}, phase="units",
         )
-    shards = shard_files(compatible)
+    # Each shard with the directory it runs in: the source, or the UTF-8 copy (same relative paths,
+    # so the report names the files as the source does).
+    plans = [(paths, source) for paths in shard_files(compatible)]
+    plans += [(paths, copy_root) for paths in shard_files([item["path"] for item in transcoded])]
+    shards = [paths for paths, _cwd in plans]
     units: list[dict[str, Any]] = []
     deadline = time.monotonic() + float(config["tools"]["flawfinder"]["timeout_seconds"])
     heartbeat_seconds = float(config["tools"]["flawfinder"]["heartbeat_seconds"])
     grace = float(config["run"]["termination_grace_seconds"])
-    for index, paths in enumerate(shards, 1):
+    for index, (paths, cwd) in enumerate(plans, 1):
         name = f"shard-{index:04d}"
         facts = {"index": index, "total": len(shards), "label": name, "files": len(paths)}
         action = control.checkpoint("static", "flawfinder", name) if control is not None else RUN
@@ -99,7 +137,7 @@ def run(
         argv = [executable, "--sarif", "--minlevel=0", "--neverignore", "--columns", "--omittime", "--quiet", "--", *paths]
         unit_timeout = max(0.001, deadline - time.monotonic())
         unit_event(name, "started", f"scanning {len(paths)} files", (index - 1) / max(1, len(shards)), data={
-            **facts, "argv": argv, "cwd": str(source), "timeout_seconds": round(unit_timeout, 3), "attempt": 1,
+            **facts, "argv": argv, "cwd": str(cwd), "timeout_seconds": round(unit_timeout, 3), "attempt": 1,
             "evidence_context": "source-only",
         })
         unit_event(name, "info", "机器输出已隐藏并保存至 report.sarif", None)
@@ -113,7 +151,7 @@ def run(
             })
 
         process = run_process(
-            argv, source, stdout, stderr, unit_timeout, grace,
+            argv, cwd, stdout, stderr, unit_timeout, grace,
             heartbeat=beat, heartbeat_seconds=heartbeat_seconds, cancelled=cancelled,
             output=(
                 (lambda stream, line, unit=name: output_event(unit, stream, line))
@@ -139,6 +177,8 @@ def run(
             "valid_report": valid, "process": process.as_dict(), "reason": reason,
             "evidence_context": "source-only",
         }
+        if cwd != source:
+            unit["input_encoding"] = "utf-8-copy"
         attach_artifacts(unit, directory, run_dir)
         units.append(unit)
         unit_event(name, state, f"{state} in {process.duration_seconds:.2f}s", index / max(1, len(shards)), data={
@@ -155,7 +195,7 @@ def run(
     announce_never_ran(unit_event, units, len(shards))
     attempted = {path for unit in units if "process" in unit for path in unit["input_files"]}
     analyzed = {path for unit in units if unit.get("valid_report") for path in unit["input_files"]}
-    status = aggregate_units(units, applicable=bool(compatible))
+    status = aggregate_units(units, applicable=bool(shards))
     if excluded and status not in {"interrupted", "failed", "timed_out"}:
         status = "partial"
     effective_total = len(files) - len(excluded)
@@ -164,6 +204,7 @@ def run(
         "valid_reports": sum(bool(unit.get("valid_report")) for unit in units),
         "reason": f"{len(excluded)} file(s) excluded: encoding" if excluded else None,
         "excluded_files": excluded,
+        "transcoded_files": transcoded,
         "coverage": {
             "metric": "input_coverage", "total": len(files), "attempted": len(attempted),
             "analyzed": len(analyzed), "excluded": len(excluded), "covered": len(analyzed),

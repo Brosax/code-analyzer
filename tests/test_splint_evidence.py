@@ -413,3 +413,81 @@ def test_the_shareable_export_keeps_a_recovered_splint_report(tmp_path: Path) ->
         exported = bundle.read(f"tools/splint/{unit['id']}/report.csv").decode("utf-8")
     rows, recovered, error = splint_rows(exported)
     assert error is None and recovered == 0 and rows[1][7].startswith("#error ")
+
+
+def test_splint_only_defines_reach_the_argv_and_nothing_else(tmp_path: Path) -> None:
+    defines = ["__TASKING__", "CHAR_BIT=8", "__ALIGNED(x)=", "__PACKED_STRUCT=struct"]
+    session = {"tools": {"splint": {"define": defines}}}
+    result = _run(
+        tmp_path, _fake_splint(tmp_path, csv_text=HEADER, stderr_text="Finished checking\n"), session=session,
+    )
+    argv = _argv(tmp_path, result["units"][0])
+    assert [item for item in argv if item.startswith("-D")] == [f"-D{item}" for item in defines]
+    config = load_config(tmp_path / "source", None, {"run": {"shareable_export": False}, **session})
+    assert config["build"]["define"] == []
+    # The defines are options: a unit run with other ones is another unit.
+    assert splint._unit_id("a.c", splint.option_flags(config["tools"]["splint"]), []) == result["units"][0]["id"]
+    assert splint._unit_id("a.c", splint.option_flags({"mode": "strict"}), []) != result["units"][0]["id"]
+
+
+def test_a_malformed_splint_define_is_a_user_error(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    for bad, message in (('["-I/etc"]', "is not NAME"), ("[1]", "must be an array of strings")):
+        with pytest.raises(UserError, match=re.escape(message)):
+            load_config(source, None, {"tools": {"splint": {"define": json.loads(bad)}}})
+
+
+def _crlf_run(tmp_path: Path, text: bytes, session: dict | None = None) -> tuple[dict, Path, Path]:
+    source, run_dir = tmp_path / "source", tmp_path / "run"
+    (source / "inc").mkdir(parents=True)
+    (source / "a.c").write_bytes(text)
+    (source / "inc" / "a.h").write_bytes(b"#define A 1\n")
+    (run_dir / "inputs").mkdir(parents=True)
+    fake = executable(tmp_path / "fake-splint", """
+        import json, os, pathlib, sys
+        report = pathlib.Path(sys.argv[sys.argv.index('+csv') + 1])
+        report.write_text('Warning,Flag Code,Flag Name,Priority,File,Line,Column,Warning Text,Additional Text\\n')
+        (report.parent / 'seen.json').write_text(json.dumps({
+            'argv': sys.argv[1:], 'cwd': os.getcwd(), 'unit': pathlib.Path(sys.argv[-1]).read_bytes().decode('latin-1'),
+        }))
+        sys.stderr.write('Finished checking\\n')
+        raise SystemExit(0)
+    """)
+    build = {"build": {"include": [str(source / "inc"), "/usr/include"]}}
+    config = load_config(source, None, {"run": {"shareable_export": False}, **build, **(session or {})})
+    inventory = [{"path": "a.c", "is_header": False}, {"path": "inc/a.h", "is_header": True}]
+    return splint.run(str(fake), source, run_dir, inventory, [], config), source, run_dir
+
+
+def test_a_crlf_tree_is_analysed_from_an_lf_copy(tmp_path: Path) -> None:
+    """Splint 3.1.2 reads backslash-CR-LF as "Invalid character in #if" (2026-12-03, 39 of 40 units)."""
+    crlf = b"#if defined(A) || \\\r\n    defined(B)\r\nint x;\r\n#endif\r\n"
+    result, source, run_dir = _crlf_run(tmp_path, crlf)
+    unit = result["units"][0]
+    seen = json.loads((run_dir / "tools" / "splint" / unit["id"] / "seen.json").read_text())
+    tree = run_dir / "tools" / "splint" / "lf-tree" / "tmp"
+    assert result["line_endings"] == "lf-copy" and unit["analysis_reached"]
+    assert Path(seen["cwd"]) == tree and seen["argv"][-1] == "./a.c"
+    assert seen["unit"] == crlf.decode().replace("\r\n", "\n")
+    # An include directory of the source is searched in the copy first, then where it was; one
+    # outside the source is left alone.
+    includes = [item for item in seen["argv"] if item.startswith("-I")]
+    assert includes == [f"-I{tree / 'inc'}", f"-I{source / 'inc'}", "-I/usr/include"]
+    # The unit is still named by its source flags, and the source is untouched.
+    config = load_config(source, None, {"build": {"include": [str(source / "inc"), "/usr/include"]}})
+    flags = splint.build_flags(config["build"], "a.c")
+    assert unit["id"] == splint._unit_id("a.c", splint.option_flags(config["tools"]["splint"]), flags)
+    assert (source / "a.c").read_bytes() == crlf
+    # The copy is scratch: not an artifact of the run.
+    from code_analyzer.tools.common import artifact_index
+    assert not [item for item in artifact_index(run_dir) if "lf-tree" in item["path"]]
+    assert splint.existing_lf_tree(run_dir) == tree
+
+
+def test_an_lf_tree_runs_where_it_is(tmp_path: Path) -> None:
+    result, source, run_dir = _crlf_run(tmp_path, b"int x;\n")
+    seen = json.loads((run_dir / "tools" / "splint" / result["units"][0]["id"] / "seen.json").read_text())
+    assert result["line_endings"] == "source" and Path(seen["cwd"]) == source
+    assert [item for item in seen["argv"] if item.startswith("-I")] == [f"-I{source / 'inc'}", "-I/usr/include"]
+    assert splint.existing_lf_tree(run_dir) is None

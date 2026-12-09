@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import os
+import re
 import tempfile
 import tomllib
 from dataclasses import dataclass
@@ -14,6 +15,9 @@ from .llm.profiles import DEFAULT_PROFILE, PROFILE_NAMES, PROFILES, apply_profil
 from .llm.replan import REPLAN_DECIDERS
 from .llm.risk import RISK_PROFILES, RISK_TIERS, parse_overrides
 from .tools import LLM_PRODUCERS, TOOL_NAMES
+
+# The shape build_context.py asks of every define a patch proposes.
+_SPLINT_DEFINE = re.compile(r"^[A-Za-z_]\w*(\([A-Za-z_,\s]*\))?(=.{0,200})?$")
 
 DEFAULTS: dict[str, Any] = {
     "config_schema_version": 2,
@@ -160,6 +164,8 @@ DEFAULTS: dict[str, Any] = {
             "try_to_recover": False,
             "skip_system_headers": False,
             "system_dirs": [],
+            # Macros only Splint receives ([build].define reaches every analyzer).
+            "define": [],
         },
         # GCC's -fanalyzer: per translation unit like Splint, and it needs the
         # unit to compile.  It finds what the others miss on the same code --
@@ -286,6 +292,7 @@ FIELD_REGISTRY: tuple[FieldSpec, ...] = (
     FieldSpec("tools.splint.report_reserved_names", "bool", "报告保留名冲突", "关闭后传 -isoreserved，不再报告以下划线开头等实现保留名。", advanced=True),
     FieldSpec("tools.splint.try_to_recover", "bool", "解析错误后尝试恢复", "开启后传 +trytorecover。", advanced=True),
     FieldSpec("tools.splint.skip_system_headers", "bool", "跳过系统头文件", "开启后传 -skipsysheaders。", advanced=True),
+    FieldSpec("tools.splint.define", "list", "Splint 专用宏定义", "只传给 Splint 的 NAME 或 NAME=VALUE，例如编译器识别宏；不影响其他分析器。", advanced=True),
     FieldSpec("tools.splint.system_dirs", "path_list", "系统目录", "传给 -systemdirs 的目录列表；留空沿用 Splint 默认 /usr/include。", advanced=True),
     FieldSpec("tools.gcc.enabled", "bool", "启用 GCC 分析器", "用 gcc -fanalyzer 逐个编译 C 文件；需要 GCC 13 或更新。"),
     FieldSpec("tools.gcc.executable", "string", "GCC 可执行文件", "命令名或绝对路径；交叉编译器（如 arm-none-eabi-gcc）也可以。", advanced=True),
@@ -549,6 +556,10 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
     for key in ("report_reserved_names", "try_to_recover", "skip_system_headers"):
         _expect(splint[key], bool, f"tools.splint.{key}")
     _string_list(splint["system_dirs"], "tools.splint.system_dirs")
+    _string_list(splint["define"], "tools.splint.define")
+    for item in splint["define"]:
+        if not _SPLINT_DEFINE.match(item):
+            raise UserError(f"tools.splint.define: {item!r} is not NAME, NAME=VALUE or NAME(ARGS)=VALUE")
     _positive_int(tools["gcc"]["jobs"], "tools.gcc.jobs")
     run["output_root"] = str(_absolute(run["output_root"], Path.cwd()))
     if run["events_file"]:

@@ -71,7 +71,77 @@ def option_flags(settings: Mapping[str, Any]) -> list[str]:
     directories = [str(item) for item in settings.get("system_dirs") or []]
     if directories:
         flags.extend(["-systemdirs", ":".join(directories)])
+    # Splint's preprocessor predefines no compiler: a header that dispatches on one (`#error Unknown
+    # compiler`) or spells an extension keyword needs macros no other analyzer should see.
+    flags.extend(f"-D{item}" for item in settings.get("define") or [])
     return flags
+
+
+# --- line endings -------------------------------------------------------------
+#
+# Splint 3.1.2 does not treat backslash-CR-LF as a line continuation: on a tree saved with Windows
+# line endings every multi-line `#if` or macro is "Invalid character in #if: \" and the unit dies
+# in preprocessing.  Seen on a 221-file firmware upload (2026-12-03): 209 files were CRLF and 39 of
+# 40 units analysed nothing.  The units of such a tree run against a copy whose only difference is
+# LF line endings -- same relative paths, same line numbers, same columns.
+
+# Under a unit-level `tmp/`: scratch, not evidence -- neither the artifact index nor the shareable
+# export walks it, so a copy of the source never travels with a report.
+LF_TREE = ("tools", "splint", "lf-tree", "tmp")
+_LF_READY = ".lf-tree-ready"
+
+
+def existing_lf_tree(run_dir: Path) -> Path | None:
+    """The LF copy this run already built, if it needed one."""
+    root = run_dir.joinpath(*LF_TREE)
+    return root if (root / _LF_READY).is_file() else None
+
+
+def analysis_tree(source: Path, run_dir: Path, inventory: Sequence[Mapping[str, Any]]) -> Path:
+    """Where Splint's units run: ``source``, or an LF copy of the inventory when a file carries CRLF."""
+    ready = existing_lf_tree(run_dir)
+    if ready is not None:
+        return ready
+    contents: dict[str, bytes] = {}
+    crlf = 0
+    for item in inventory:
+        relative = str(item["path"])
+        try:
+            data = (source / relative).read_bytes()
+        except OSError:
+            continue
+        if b"\r\n" in data:
+            crlf += 1
+            data = data.replace(b"\r\n", b"\n")
+        contents[relative] = data
+    if not crlf:
+        return source
+    root = run_dir.joinpath(*LF_TREE)
+    for relative, data in contents.items():
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+    (root / _LF_READY).write_text(f"{crlf} of {len(contents)} file(s) had CRLF line endings\n", encoding="utf-8")
+    return root
+
+
+def tree_flags(flags: Sequence[str], source: Path, tree: Path) -> list[str]:
+    """``flags`` for a unit run in ``tree``: an include directory inside the source is searched in
+    the copy first, then where it was (a header outside the inventory is only there)."""
+    if tree == source:
+        return list(flags)
+    base = source.resolve()
+    result: list[str] = []
+    for flag in flags:
+        if flag.startswith("-I"):
+            try:
+                inside = Path(flag[2:]).resolve().relative_to(base)
+            except ValueError:
+                inside = None
+            if inside is not None:
+                result.append(f"-I{tree / inside}")
+        result.append(flag)
+    return result
 
 
 def matching_overrides(build: Mapping[str, Any], relative: str) -> list[dict[str, Any]]:
@@ -148,6 +218,7 @@ def run(
 
     build = config["build"]
     options = option_flags(settings)
+    tree = analysis_tree(source, run_dir, inventory) if selected else source
     raw_plans: list[tuple[str, str, list[str], str]] = []
     for relative in selected:
         entries = by_file.get(relative)
@@ -191,10 +262,11 @@ def run(
         tmp.mkdir(exist_ok=True)
         stdout, stderr, report = directory / "stdout.raw", directory / "stderr.raw", directory / "report.csv"
         unit_timeout = min(per_tu, max(0.001, remaining))
-        argv = unit_argv(executable, options, flags, tmp, report, relative)
+        # The unit's identity is its source flags; only the argv points at the copy.
+        argv = unit_argv(executable, options, tree_flags(flags, source, tree), tmp, report, relative)
         facts = {"index": index, "total": total, "label": relative, "path": relative}
         unit_event(unit_id, "started", "scanning", (index - 1) / total, data={
-            **facts, "argv": argv, "cwd": str(source), "timeout_seconds": round(unit_timeout, 3),
+            **facts, "argv": argv, "cwd": str(tree), "timeout_seconds": round(unit_timeout, 3),
             "attempt": attempt, "evidence_context": evidence_context,
         })
 
@@ -213,7 +285,7 @@ def run(
             )
 
         process = run_process(
-            argv, source, stdout, stderr, unit_timeout, grace,
+            argv, tree, stdout, stderr, unit_timeout, grace,
             heartbeat=beat, heartbeat_seconds=heartbeat_seconds, cancelled=is_cancelled,
             output=(
                 (lambda stream, line: output_event(unit_id, stream, line))
@@ -332,6 +404,7 @@ def run(
         "requested_scope": requested_scope,
         "jobs": jobs,
         "not_in_build": len(not_in_build),
+        "line_endings": "lf-copy" if tree != source else "source",
         "units": units,
         "valid_reports": sum(bool(unit.get("valid_report")) for unit in units),
         "coverage": {

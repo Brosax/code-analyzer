@@ -525,6 +525,8 @@ def probe_patch(
     root.mkdir(parents=True, exist_ok=True)
     options = splint.option_flags(patched["tools"]["splint"])
     grace = float(patched["run"]["termination_grace_seconds"])
+    # The rehearsal runs where the units ran: the LF copy, when the run needed one.
+    tree = splint.existing_lf_tree(run_dir) or source
     results = []
     reached = 0
     for relative in files:
@@ -536,8 +538,9 @@ def probe_patch(
         tmp = directory / "tmp"
         tmp.mkdir(exist_ok=True)
         report = directory / "report.csv"
-        argv = splint.unit_argv(executable, options, splint.build_flags(patched["build"], relative), tmp, report, relative)
-        process = run_process(argv, source, directory / "stdout.raw", directory / "stderr.raw", per_file_timeout, grace)
+        flags = splint.tree_flags(splint.build_flags(patched["build"], relative), source, tree)
+        argv = splint.unit_argv(executable, options, flags, tmp, report, relative)
+        process = run_process(argv, tree, directory / "stdout.raw", directory / "stderr.raw", per_file_timeout, grace)
         text = "\n".join(_read(directory / "stdout.raw") + "\n" + _read(directory / "stderr.raw") for _ in (0,)).lower()
         finished = "finished checking" in text and "cannot continue" not in text
         rows = []

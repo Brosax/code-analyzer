@@ -25,38 +25,78 @@ def test_redactor_distinguishes_unc_paths_from_json_escape_sequences() -> None:
         assert redactor.leaks(safe) == []
 
 
-def test_flawfinder_streaming_utf8_exclusion_preserves_valid_inputs(tmp_path: Path) -> None:
-    source = tmp_path / "source"
-    source.mkdir()
-    (source / "good.c").write_text("int good;\n", encoding="utf-8")
-    (source / "bad.c").write_bytes(b"int bad;\n\xff\n")
+def _fake_flawfinder(tmp_path: Path) -> Path:
+    """Reports where it ran and what it was given, as an (empty) SARIF document's properties."""
     executable = tmp_path / "flawfinder"
     executable.write_text(textwrap.dedent("""\
         #!/usr/bin/env python3
-        import json
-        print(json.dumps({'version':'2.1.0','runs':[{'tool':{'driver':{'name':'Flawfinder'}},'results':[]}]}))
+        import json, os, sys
+        files = sys.argv[sys.argv.index('--') + 1:]
+        text = {name: open(name, encoding='utf-8').read() for name in files}
+        print(json.dumps({'version':'2.1.0','runs':[{'tool':{'driver':{'name':'Flawfinder'}},'results':[],
+                          'properties':{'cwd':os.getcwd(),'text':text}}]}))
     """), encoding="utf-8")
     executable.chmod(executable.stat().st_mode | stat.S_IXUSR)
+    return executable
+
+
+def test_flawfinder_scans_a_non_utf8_file_from_a_utf8_copy(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "good.c").write_text("int good;\n", encoding="utf-8")
+    # A Windows-1252 curly quote in a comment, as on the 2026-12-03 firmware upload.
+    (source / "bad.c").write_bytes(b"int bad; /* \x91x\x92 */\n")
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     config = load_config(source, None, {"run": {"shareable_export": False}})
 
     result = flawfinder.run(
-        str(executable), source, run_dir,
+        str(_fake_flawfinder(tmp_path)), source, run_dir,
         [{"path": "good.c"}, {"path": "bad.c"}], config,
     )
 
-    assert result["status"] == "partial"
+    assert result["status"] == "completed"
+    assert result["reason"] is None
+    assert result["excluded_files"] == []
     assert result["coverage"] == {
-        "metric": "input_coverage", "total": 2, "attempted": 1,
-        "analyzed": 1, "excluded": 1, "covered": 1,
-        "ratio": 1.0, "effective_total": 1,
+        "metric": "input_coverage", "total": 2, "attempted": 2,
+        "analyzed": 2, "excluded": 0, "covered": 2,
+        "ratio": 1.0, "effective_total": 2,
     }
-    assert result["excluded_files"][0]["path"] == "bad.c"
-    assert result["excluded_files"][0]["byte_offset"] == 9
-    assert result["units"][0]["input_files"] == ["good.c"]
-    assert result["units"][0]["evidence_context"] == "source-only"
-    assert (run_dir / "tools/flawfinder/shard-0001/report.sarif").is_file()
+    assert [(item["path"], item["byte_offset"], item["read_as"]) for item in result["transcoded_files"]] == [
+        ("bad.c", 12, "cp1252"),
+    ]
+    first, second = result["units"]
+    assert first["input_files"] == ["good.c"] and "input_encoding" not in first
+    assert second["input_files"] == ["bad.c"] and second["input_encoding"] == "utf-8-copy"
+    # The copy keeps the relative path, so the report names the file as the source does; it lives
+    # under a tmp/ directory, which neither the artifact index nor the export walks.
+    seen = json.loads((run_dir / "tools/flawfinder/shard-0002/report.sarif").read_text())["runs"][0]["properties"]
+    assert seen["text"] == {"bad.c": "int bad; /* \u2018x\u2019 */\n"}
+    assert Path(seen["cwd"]) == run_dir / "tools/flawfinder/transcoded/tmp"
+    assert (source / "bad.c").read_bytes() == b"int bad; /* \x91x\x92 */\n"
+    from code_analyzer.tools.common import artifact_index
+    assert not [item for item in artifact_index(run_dir) if "transcoded" in item["path"]]
+
+
+def test_flawfinder_still_excludes_a_file_it_cannot_read(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "good.c").write_text("int good;\n", encoding="utf-8")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    config = load_config(source, None, {"run": {"shareable_export": False}})
+
+    result = flawfinder.run(
+        str(_fake_flawfinder(tmp_path)), source, run_dir,
+        [{"path": "good.c"}, {"path": "gone.c"}], config,
+    )
+
+    assert result["status"] == "partial"
+    assert result["reason"] == "1 file(s) excluded: encoding"
+    assert [item["path"] for item in result["excluded_files"]] == ["gone.c"]
+    assert result["transcoded_files"] == []
+    assert result["coverage"]["excluded"] == 1 and result["coverage"]["effective_total"] == 1
 
 
 def test_corrupt_declared_report_becomes_integrity_diagnostic(tmp_path: Path) -> None:
